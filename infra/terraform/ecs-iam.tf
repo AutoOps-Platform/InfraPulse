@@ -1,5 +1,6 @@
 locals {
-  ecs_roles = toset(["management", "grafana"])
+  aiops_enabled = var.aiops.enabled
+  ecs_roles     = toset(concat(["management", "grafana"], local.aiops_enabled ? ["aiops"] : []))
   ecs_task_trust = jsonencode({
     Version = "2012-10-17"
     Statement = [{
@@ -55,10 +56,24 @@ resource "aws_iam_role" "ecs_execution" {
 }
 
 locals {
+  aiops_secret_map = local.aiops_enabled ? {
+    for k, v in {
+      WEBHOOK_SECRET         = var.aiops.webhook_secret_parameter_arn
+      INTERNAL_API_KEY       = var.aiops.internal_api_key_param_arn
+      DEEPSEEK_API_KEY       = var.aiops.deepseek_api_key_param_arn
+      GEMINI_API_KEY         = var.aiops.gemini_api_key_param_arn
+      TELEGRAM_BOT_TOKEN     = var.aiops.telegram_bot_token_param_arn
+      TELEGRAM_ADMIN_CHAT_ID = var.aiops.telegram_chat_id_param_arn
+    } : k => v if v != null && trimspace(v) != ""
+  } : {}
   ecs_role_parameter_arns = {
-    for role in local.ecs_roles : role => concat(
-      values(var.ecs_parameter_arns[role]),
-      role == "grafana" && local.grafana_tunnel_enabled ? [var.grafana_tunnel.token_parameter_arn] : [],
+    for role in local.ecs_roles : role => (
+      role == "aiops" ? values(local.aiops_secret_map) : concat(
+        values(var.ecs_parameter_arns[role]),
+        role == "management" && local.aiops_enabled ? [var.aiops.internal_api_key_param_arn] : [],
+        role == "grafana" && local.grafana_tunnel_enabled ? [var.grafana_tunnel.token_parameter_arn] : [],
+        role == "grafana" && local.aiops_enabled ? [var.aiops.webhook_secret_parameter_arn] : [],
+      )
     )
   }
   ecs_parameter_access = {

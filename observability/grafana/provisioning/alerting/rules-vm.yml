@@ -404,7 +404,7 @@ groups:
             datasourceUid: infrapulse-amp
             model:
               editorMode: code
-              expr: (1 - windows_memory_available_bytes / windows_cs_physical_memory_bytes) * 100
+              expr: (1 - (windows_memory_physical_free_bytes or windows_memory_available_bytes) / (windows_memory_physical_total_bytes or windows_cs_physical_memory_bytes)) * 100
               instant: false
               range: true
               intervalMs: 60000

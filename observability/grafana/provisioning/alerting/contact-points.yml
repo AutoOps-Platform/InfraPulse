@@ -8,8 +8,8 @@ contactPoints:
         type: webhook
         disableResolveMessage: false
         settings:
-          url: ${INFRAPULSE_AIOPS_WEBHOOK_URL:-http://127.0.0.1:8001/api/v1/webhooks/grafana}
+          url: ${INFRAPULSE_AIOPS_WEBHOOK_URL}
           httpMethod: POST
           maxAlerts: 0
-          extra_headers:
-            X-AIOps-Webhook-Token: ${AIOPS_WEBHOOK_SECRET}
+          authorization_scheme: Bearer
+          authorization_credentials: ${AIOPS_WEBHOOK_SECRET}
