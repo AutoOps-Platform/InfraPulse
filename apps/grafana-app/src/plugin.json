@@ -33,6 +33,14 @@
       "addToNav": true,
       "defaultNav": false,
       "role": "Viewer"
+    },
+    {
+      "type": "page",
+      "name": "AIOps Incidents",
+      "path": "/a/infrapulse-infrapulse-app/incidents",
+      "addToNav": true,
+      "defaultNav": false,
+      "role": "Viewer"
     }
   ]
 }

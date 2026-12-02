@@ -7,6 +7,7 @@ import { buildDashboardUrl } from './api/dashboard';
 import { fleetHref, legacyVmsHref, selectedVm, vmsHref } from './api/vm-routes';
 import { useResource } from './hooks/useApi';
 import { LoadState, PrincipalContext } from './components/Common';
+import AIOpsIncidents from './pages/AIOpsIncidents';
 import Servers from './pages/Servers';
 import SslTargets from './pages/SslTargets';
 import { getStyles } from './styles';
@@ -41,6 +42,7 @@ export default function App() {
         <Routes>
           <Route path="vms" element={<Servers />} />
           <Route path="ssl" element={<SslTargets />} />
+          <Route path="incidents" element={<AIOpsIncidents />} />
           <Route path="servers" element={<LegacyVms />} />
           <Route path="install" element={<LegacyVms />} />
           <Route path="overview" element={fleet ? <ExternalDestination href={fleet} /> : <ExternalDestination href={vmsHref()} />} />

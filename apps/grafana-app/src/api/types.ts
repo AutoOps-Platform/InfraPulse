@@ -83,6 +83,48 @@ export interface PatchSslTargetInput {
   group?: string;
   enabled?: boolean;
 }
+export interface AiopsIncident {
+  id: string;
+  fingerprint: string;
+  correlationId: string | null;
+  alertName: string;
+  domain: string;
+  targetId: string;
+  serverId: string;
+  severity: 'low' | 'medium' | 'critical' | string;
+  alertStatus: 'firing' | 'resolved' | string;
+  strategy: string;
+  summary: string;
+  understanding: string | null;
+  proposedResolution: string | null;
+  expectedImpact: string | null;
+  recommendedActionId: string | null;
+  evidence: string[];
+  possibleCauses: string[];
+  mcpTools: string[];
+  llmProvider: string;
+  llmModel: string;
+  confidence: number;
+  approvalId: string | null;
+  approvalStatus: 'pending' | 'approved' | 'rejected' | 'expired' | 'not_required' | string;
+  decidedBy: string | null;
+  decidedAt: string | null;
+  telegramMessageId: number | null;
+  resolvedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+export interface AiopsIncidentListResponse {
+  items: AiopsIncident[];
+  summary: {
+    total: number;
+    pending: number;
+    approved: number;
+    rejected: number;
+    firing: number;
+    resolved: number;
+  };
+}
 export type Filters = Record<string, string | number | undefined>;
 
 // Closed B1 public contract, mirrored from onboarding.types.ts (not provider errors).
