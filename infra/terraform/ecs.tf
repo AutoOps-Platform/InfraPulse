@@ -1,8 +1,10 @@
 locals {
-  ecs_images = {
+  ecs_images = merge({
     management = "${aws_ecrpublic_repository.application["management"].repository_uri}@${var.management_image_digest}"
     grafana    = "${aws_ecrpublic_repository.application["grafana"].repository_uri}@${var.grafana_image_digest}"
-  }
+    }, local.aiops_enabled ? {
+    aiops = "${aws_ecrpublic_repository.application["aiops"].repository_uri}@${var.aiops.image_digest}"
+  } : {})
 
   ecs_management_versions = {
     INFRAPULSE_CONFIG_DOCUMENT_VERSION = (
@@ -40,7 +42,9 @@ locals {
       INFRAPULSE_BOOTSTRAP_URL_TTL_SECONDS  = "1800"
       }, {
       for name, value in local.ecs_management_versions : name => value if value != null
-    })
+      }, local.aiops_enabled ? {
+      MANAGEMENT_INTERNAL_AIOPS_TOKEN_FILE = "/run/secrets/aiops-internal-token"
+    } : {})
     grafana = {
       AWS_REGION                                = var.aws_region
       AWS_SDK_LOAD_CONFIG                       = "true"
@@ -76,29 +80,81 @@ locals {
       INFRAPULSE_ASSERTION_KEY_ID               = var.ecs_runtime.assertion_key_id
       INFRAPULSE_ASSERTION_CONTEXT              = var.ecs_runtime.grafana_context
       INFRAPULSE_ASSERTION_KEY_FILE             = "/run/secrets/assertion-key"
+      INFRAPULSE_AIOPS_WEBHOOK_URL              = local.aiops_enabled ? "http://${aws_instance.central.private_ip}:8001/api/v1/webhooks/grafana" : "http://127.0.0.1:8001/api/v1/webhooks/grafana"
+    }
+    aiops = {
+      AIOPS_ENV                      = "production"
+      AIOPS_HOST                     = "0.0.0.0"
+      AIOPS_PORT                     = "8001"
+      AIOPS_DEFAULT_PROVIDER         = var.aiops.default_provider
+      AIOPS_ENABLE_PROVIDER_FALLBACK = tostring(var.aiops.deepseek_api_key_param_arn != null && var.aiops.gemini_api_key_param_arn != null)
+      DEEPSEEK_MODE                  = var.aiops.deepseek_mode
+      DEEPSEEK_MODEL                 = var.aiops.deepseek_model
+      DEEPSEEK_LIGHTWEIGHT_MODEL     = var.aiops.deepseek_lightweight_model
+      DEEPSEEK_REASONING_MODEL       = var.aiops.deepseek_reasoning_model
+      GEMINI_MODEL                   = var.aiops.gemini_model
+      JEV_MODE                       = var.aiops.jev_mode
+      AWS_REGION                     = var.aws_region
+      AMP_ENDPOINT                   = local.amp_endpoint
+      MANAGEMENT_API_BASE_URL        = "http://${aws_instance.central.private_ip}:3001"
+      MANAGEMENT_API_TOKEN_FILE      = "/run/secrets/aiops-internal-api-key"
+      TELEGRAM_POLLING_ENABLED       = tostring(var.aiops.telegram_polling_enabled)
+      AIOPS_WEBHOOK_SECRET_FILE      = "/run/secrets/aiops-webhook-secret"
+      AIOPS_INTERNAL_API_KEY_FILE    = "/run/secrets/aiops-internal-api-key"
+      DEEPSEEK_API_KEY_FILE          = "/run/secrets/deepseek-api-key"
+      GEMINI_API_KEY_FILE            = "/run/secrets/gemini-api-key"
+      TELEGRAM_BOT_TOKEN_FILE        = "/run/secrets/telegram-bot-token"
+      TELEGRAM_ADMIN_CHAT_ID_FILE    = "/run/secrets/telegram-admin-chat-id"
     }
   }
-  ecs_application = {
+  ecs_application = merge({
     management = {
-      uid          = "10002:10002"
-      cpu          = 512
-      memory       = 384
-      host_port    = 3001
-      start_period = 40
-      health       = ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/health/ready',{signal:AbortSignal.timeout(2000)}).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      uid            = "10002:10002"
+      cpu            = 384
+      memory         = 352
+      container_port = 3000
+      host_port      = 3001
+      start_period   = 40
+      health         = ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/health/ready',{signal:AbortSignal.timeout(2000)}).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
     }
     grafana = {
-      uid          = "472:472"
-      cpu          = 1024
-      memory       = 896
-      host_port    = 3000
-      start_period = 60
-      health       = ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:3000/api/health"]
+      uid            = "472:472"
+      cpu            = 896
+      memory         = 768
+      container_port = 3000
+      host_port      = 3000
+      start_period   = 60
+      health         = ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:3000/api/health"]
     }
-  }
+    }, local.aiops_enabled ? {
+    aiops = {
+      uid            = "10003:10003"
+      cpu            = 512
+      memory         = 320
+      container_port = 8001
+      host_port      = 8001
+      start_period   = 30
+      health         = ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health/live', timeout=2)"]
+    }
+  } : {})
   ecs_secret_keys = {
     management = { DATABASE_URL = "database_url", ASSERTION_TRUST = "assertion_trust" }
     grafana    = { ASSERTION_KEY = "assertion_key", ADMIN_USER = "admin_user", ADMIN_PASSWORD = "admin_password" }
+  }
+  ecs_init_secrets = {
+    for role in local.ecs_roles : role => (
+      role == "aiops" ? [
+        for name, arn in local.aiops_secret_map : { name = name, valueFrom = arn }
+        ] : concat([
+          for name, key in local.ecs_secret_keys[role] : {
+            name      = name
+            valueFrom = var.ecs_parameter_arns[role][key]
+          }
+          ], role == "management" && local.aiops_enabled ? [{
+            name      = "AIOPS_INTERNAL_API_KEY"
+            valueFrom = var.aiops.internal_api_key_param_arn
+      }] : [])
+    )
   }
   ecs_logs = {
     for role in local.ecs_roles : role => {
@@ -122,14 +178,11 @@ locals {
         readonlyRootFilesystem = true
         entryPoint             = ["/bin/sh", "-c"]
         command                = [file("${path.module}/templates/ecs-secret-init.sh"), "secret-init", role]
-        secrets = [for name, key in local.ecs_secret_keys[role] : {
-          name      = name
-          valueFrom = var.ecs_parameter_arns[role][key]
-        }]
-        mountPoints           = [merge(local.ecs_secret_mount, { readOnly = false })]
-        linuxParameters       = { capabilities = { drop = ["ALL"], add = ["CHOWN"] } }
-        dockerSecurityOptions = ["no-new-privileges"]
-        logConfiguration      = local.ecs_logs[role]
+        secrets                = local.ecs_init_secrets[role]
+        mountPoints            = [merge(local.ecs_secret_mount, { readOnly = false })]
+        linuxParameters        = { capabilities = { drop = ["ALL"], add = ["CHOWN"] } }
+        dockerSecurityOptions  = ["no-new-privileges"]
+        logConfiguration       = local.ecs_logs[role]
       },
       merge({
         name                   = role
@@ -138,9 +191,12 @@ locals {
         essential              = true
         memory                 = app.memory
         readonlyRootFilesystem = true
-        environment            = [for name, value in local.ecs_environment[role] : { name = name, value = value }]
-        dependsOn              = [{ containerName = "secret-init", condition = "SUCCESS" }]
-        portMappings           = [{ containerPort = 3000, hostPort = app.host_port, protocol = "tcp" }]
+        environment = concat(
+          [for name, value in local.ecs_environment[role] : { name = name, value = value }],
+          role == "grafana" && !local.aiops_enabled ? [{ name = "AIOPS_WEBHOOK_SECRET", value = "disabled" }] : [],
+        )
+        dependsOn    = [{ containerName = "secret-init", condition = "SUCCESS" }]
+        portMappings = [{ containerPort = app.container_port, hostPort = app.host_port, protocol = "tcp" }]
         mountPoints = concat([merge(local.ecs_secret_mount, { readOnly = true })], role == "grafana" ? [{
           sourceVolume = "grafana-data", containerPath = "/var/lib/grafana", readOnly = false,
           }] : [], role == "grafana" && local.grafana_dashboard_mount_enabled ? [{
@@ -161,6 +217,11 @@ locals {
         logConfiguration      = local.ecs_logs[role]
         }, role == "management" ? {
         command = ["node", "dist/main.js"]
+        } : {}, role == "grafana" && local.aiops_enabled ? {
+        secrets = [{
+          name      = "AIOPS_WEBHOOK_SECRET"
+          valueFrom = var.aiops.webhook_secret_parameter_arn
+        }]
       } : {})
       ], role == "grafana" && local.grafana_tunnel_enabled ? [{
         name                   = "cloudflared"

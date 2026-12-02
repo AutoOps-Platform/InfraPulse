@@ -394,3 +394,40 @@ model SslTarget {
   @@index([enabled, created_at], map: "ssl_targets_enabled_created_idx")
   @@map("ssl_targets")
 }
+
+model AiopsIncident {
+  id                    String    @id @db.Uuid
+  fingerprint           String    @db.VarChar(128)
+  correlation_id        String?   @db.VarChar(128)
+  alert_name            String    @db.VarChar(128)
+  domain                String    @default("vm") @db.VarChar(32)
+  target_id             String    @db.VarChar(255)
+  server_id             String    @db.VarChar(128)
+  severity              String    @db.VarChar(16)
+  alert_status          String    @default("firing") @db.VarChar(16)
+  strategy              String    @db.VarChar(64)
+  summary               String    @db.Text
+  understanding         String?   @db.Text
+  proposed_resolution   String?   @db.Text
+  expected_impact       String?   @db.Text
+  recommended_action_id String?   @db.VarChar(128)
+  evidence              Json      @default("[]") @db.JsonB
+  possible_causes       Json      @default("[]") @db.JsonB
+  mcp_tools             Json      @default("[]") @db.JsonB
+  llm_provider          String    @default("none") @db.VarChar(32)
+  llm_model             String    @default("none") @db.VarChar(128)
+  confidence            Float     @default(0.75)
+  approval_id           String?   @unique(map: "aiops_incidents_approval_id_key") @db.VarChar(64)
+  approval_status       String    @default("not_required") @db.VarChar(24)
+  decided_by            String?   @db.VarChar(128)
+  decided_at            DateTime? @db.Timestamptz(6)
+  telegram_message_id   Int?
+  resolved_at           DateTime? @db.Timestamptz(6)
+  created_at            DateTime  @default(now()) @db.Timestamptz(6)
+  updated_at            DateTime  @default(now()) @db.Timestamptz(6)
+
+  @@index([created_at, id], map: "aiops_incidents_created_id_idx")
+  @@index([fingerprint, alert_status], map: "aiops_incidents_fingerprint_status_idx")
+  @@index([approval_status, created_at], map: "aiops_incidents_approval_created_idx")
+  @@map("aiops_incidents")
+}

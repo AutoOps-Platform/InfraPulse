@@ -134,10 +134,10 @@ variable "ecs_parameter_arns" {
   nullable    = false
 
   validation {
-    condition = toset(keys(var.ecs_parameter_arns)) == local.ecs_roles && alltrue([
-      for role, fields in local.ecs_secret_keys : try(
-        toset(keys(var.ecs_parameter_arns[role])) == toset(values(fields)) &&
-        length(toset(values(var.ecs_parameter_arns[role]))) == length(fields) && alltrue([
+    condition = toset(keys(var.ecs_parameter_arns)) == toset(["management", "grafana"]) && alltrue([
+      for role in ["management", "grafana"] : try(
+        toset(keys(var.ecs_parameter_arns[role])) == toset(values(local.ecs_secret_keys[role])) &&
+        length(toset(values(var.ecs_parameter_arns[role]))) == length(local.ecs_secret_keys[role]) && alltrue([
           for arn in values(var.ecs_parameter_arns[role]) : can(regex(
             "^arn:aws:ssm:${var.aws_region}:${var.aws_account_id}:parameter/infrapulse/${var.deployment_id}/${role}/[A-Za-z0-9_][A-Za-z0-9_.-]*$", arn
           ))
@@ -156,11 +156,11 @@ variable "ecs_kms_key_arns" {
 
   validation {
     condition = alltrue([
-      for role, arn in var.ecs_kms_key_arns : contains(["management", "grafana"], role) && can(regex(
+      for role, arn in var.ecs_kms_key_arns : contains(["management", "grafana", "aiops"], role) && can(regex(
         "^arn:aws:kms:${var.aws_region}:${var.aws_account_id}:key/([a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}|mrk-[a-f0-9]{32})$", arn
       ))
     ])
-    error_message = "Use same-region, same-account KMS key ARNs (not aliases) keyed by management or grafana."
+    error_message = "Use same-region, same-account KMS key ARNs (not aliases) keyed by management, grafana, or aiops."
   }
 }
 
@@ -213,5 +213,49 @@ variable "grafana_tunnel" {
       try(contains(["auto", "quic", "http2"], var.grafana_tunnel.protocol), false)
     )
     error_message = "When grafana_tunnel.enabled is true, grafana_alb.enabled must be false, domain_name must be a valid lowercase hostname, token_parameter_arn must be a same-account SSM parameter ARN under /infrapulse/<deployment>/grafana/, and protocol must be auto, quic, or http2."
+  }
+}
+
+variable "aiops" {
+  description = "Optional dedicated ECS service for InfraPulse AIOps (SaSa AI) receiving Grafana Unified Alerting webhooks over the private central host bridge."
+  type = object({
+    enabled                      = bool
+    image_digest                 = optional(string)
+    default_provider             = optional(string, "deepseek")
+    deepseek_mode                = optional(string, "api")
+    deepseek_model               = optional(string, "deepseek-chat")
+    deepseek_lightweight_model   = optional(string, "deepseek-chat")
+    deepseek_reasoning_model     = optional(string, "deepseek-reasoner")
+    gemini_model                 = optional(string, "gemini-2.5-flash")
+    jev_mode                     = optional(string, "heuristic")
+    telegram_polling_enabled     = optional(bool, true)
+    webhook_secret_parameter_arn = optional(string)
+    internal_api_key_param_arn   = optional(string)
+    deepseek_api_key_param_arn   = optional(string)
+    gemini_api_key_param_arn     = optional(string)
+    telegram_bot_token_param_arn = optional(string)
+    telegram_chat_id_param_arn   = optional(string)
+  })
+  default = {
+    enabled = false
+  }
+  nullable = false
+
+  validation {
+    condition = !var.aiops.enabled || (
+      try(can(regex("^sha256:[0-9a-f]{64}$", var.aiops.image_digest)), false) &&
+      try(contains(["deepseek", "gemini"], var.aiops.default_provider), false) &&
+      try(contains(["api", "ollama", "auto"], var.aiops.deepseek_mode), false) &&
+      try(contains(["heuristic", "api", "auto"], var.aiops.jev_mode), false) &&
+      try(can(regex("^arn:aws:ssm:${var.aws_region}:${var.aws_account_id}:parameter/infrapulse/${var.deployment_id}/aiops/[A-Za-z0-9_][A-Za-z0-9_.-]*$", var.aiops.webhook_secret_parameter_arn)), false) &&
+      try(can(regex("^arn:aws:ssm:${var.aws_region}:${var.aws_account_id}:parameter/infrapulse/${var.deployment_id}/aiops/[A-Za-z0-9_][A-Za-z0-9_.-]*$", var.aiops.internal_api_key_param_arn)), false) &&
+      try(can(regex("^arn:aws:ssm:${var.aws_region}:${var.aws_account_id}:parameter/infrapulse/${var.deployment_id}/aiops/[A-Za-z0-9_][A-Za-z0-9_.-]*$", var.aiops.telegram_bot_token_param_arn)), false) &&
+      try(can(regex("^arn:aws:ssm:${var.aws_region}:${var.aws_account_id}:parameter/infrapulse/${var.deployment_id}/aiops/[A-Za-z0-9_][A-Za-z0-9_.-]*$", var.aiops.telegram_chat_id_param_arn)), false) &&
+      (
+        try(can(regex("^arn:aws:ssm:${var.aws_region}:${var.aws_account_id}:parameter/infrapulse/${var.deployment_id}/aiops/[A-Za-z0-9_][A-Za-z0-9_.-]*$", var.aiops.deepseek_api_key_param_arn)), false) ||
+        try(can(regex("^arn:aws:ssm:${var.aws_region}:${var.aws_account_id}:parameter/infrapulse/${var.deployment_id}/aiops/[A-Za-z0-9_][A-Za-z0-9_.-]*$", var.aiops.gemini_api_key_param_arn)), false)
+      )
+    )
+    error_message = "When aiops.enabled is true, supply a lowercase sha256 image_digest, valid provider/mode values, and same-account SSM parameter ARNs under /infrapulse/<deployment>/aiops/ for webhook_secret, internal_api_key, telegram_bot_token, telegram_chat_id, and at least one LLM API key (deepseek or gemini)."
   }
 }

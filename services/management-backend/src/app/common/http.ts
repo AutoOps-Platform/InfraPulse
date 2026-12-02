@@ -16,6 +16,7 @@ import {
 } from '@nestjs/swagger';
 import type { NextFunction, Request, Response } from 'express';
 import type { ManagementConfig } from '../../config/app.config.js';
+import { AiopsIncidentDto } from '../modules/aiops-incidents/dto/aiops-incidents.dto.js';
 import { AuditDto } from '../modules/audit/dto/audit.dto.js';
 import { GroupDto } from '../modules/groups/dto/groups.dto.js';
 import { ServerDto } from '../modules/servers/dto/servers.dto.js';
@@ -315,7 +316,7 @@ export function managementOpenApi(app: INestApplication) {
     .build();
 
   return SwaggerModule.createDocument(app, config, {
-    extraModels: [ApiErrorDto, MeDto, ServerDto, GroupDto, AuditDto, SslTargetDto],
+    extraModels: [ApiErrorDto, MeDto, ServerDto, GroupDto, AuditDto, SslTargetDto, AiopsIncidentDto],
   });
 }
 

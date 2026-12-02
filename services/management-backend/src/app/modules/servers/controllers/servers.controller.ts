@@ -23,7 +23,12 @@ import {
 import { ApiError } from '../../../common/errors.js';
 import { inventoryPageSchema } from '../../../common/http.js';
 import type { PageQuery } from '../../../common/pagination.js';
-import { CurrentUser, UserRoles, type UserPrincipal } from '../../auth/guards/auth.guard.js';
+import {
+  CurrentUser,
+  UserOrAiopsRoles,
+  UserRoles,
+  type UserPrincipal,
+} from '../../auth/guards/auth.guard.js';
 import { GroupsService } from '../../groups/services/groups.service.js';
 import { CreateServerDto, PatchServerDto, ServerDto } from '../dto/servers.dto.js';
 import { ServersService } from '../services/servers.service.js';
@@ -43,7 +48,7 @@ export class ServersController {
   ) {}
 
   @Get()
-  @UserRoles('Viewer', 'Operator', 'Admin')
+  @UserOrAiopsRoles('Viewer', 'Operator', 'Admin')
   @ApiOkResponse({ schema: inventoryPageSchema('ServerDto') })
   @ApiOperation({ summary: 'List servers' })
   list(@Query() query: PageQuery) {
@@ -63,7 +68,7 @@ export class ServersController {
   }
 
   @Get(':id')
-  @UserRoles('Viewer', 'Operator', 'Admin')
+  @UserOrAiopsRoles('Viewer', 'Operator', 'Admin')
   @ApiOkResponse({ type: ServerDto })
   @ApiOperation({ summary: 'Get server' })
   get(@Param('id') id: string) {

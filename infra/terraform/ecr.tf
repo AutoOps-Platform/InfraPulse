@@ -1,7 +1,7 @@
-# Only these two deployment-owned application repositories. Never import/adopt existing
+# Only these deployment-owned application repositories. Never import/adopt existing
 # infrapulse-ingestion-gateway, infrapulse-management-backend or api-mb-account-name.
 locals {
-  ecr_public_roles        = toset(["management", "grafana"])
+  ecr_public_roles        = toset(["management", "grafana", "aiops"])
   ecr_public_registry_uri = "public.ecr.aws/h5u5b6t3"
 }
 

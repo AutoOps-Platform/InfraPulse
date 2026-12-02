@@ -43,6 +43,9 @@ var managementRoutes = []allowedRoute{
 	route("PATCH", `/api/v1/ssl-targets/`+uuidSegment),
 	route("DELETE", `/api/v1/ssl-targets/`+uuidSegment),
 	route("POST", `/api/v1/ssl-targets/`+uuidSegment+`/probe`),
+	route("GET", `/api/v1/aiops/incidents`, "limit", "approval_status", "alert_status", "severity", "domain", "search"),
+	route("GET", `/api/v1/aiops/incidents/`+uuidSegment),
+	route("POST", `/api/v1/aiops/incidents/`+uuidSegment+`/decision`),
 }
 
 func managementTarget(method, rawURL, resourcePath string) (string, error) {

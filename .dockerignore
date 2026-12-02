@@ -18,6 +18,9 @@
 !services/management-backend/scripts/seed-db.ts
 !services/management-backend/scripts/sync-grafana-alerts.ts
 
+!services/aiops-server/app/
+!services/aiops-server/runbooks/
+
 !apps/grafana-app/package.json
 !apps/grafana-app/pnpm-lock.yaml
 !apps/grafana-app/pnpm-workspace.yaml
@@ -42,6 +45,7 @@
 !observability/grafana/provisioning/datasources/amp.yml
 !observability/grafana/provisioning/datasources/cloudwatch.yml
 !observability/grafana/provisioning/dashboards/providers.yml
+!observability/grafana/provisioning/alerting/
 !agents/ssm/templates/bootstrap.sh.tpl
 !agents/ssm/templates/bootstrap.ps1.tpl
 !agents/ssm/linux/bootstrap.sh
@@ -55,6 +59,8 @@
 **/.mnemon
 **/.env*
 **/node_modules
+**/.venv
+**/__pycache__
 **/dist
 **/private
 **/secrets

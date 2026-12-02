@@ -68,6 +68,7 @@ export interface ManagementConfig {
   readonly MANAGEMENT_NONCE_MAX_ENTRIES: number;
   readonly databaseUrl: string;
   readonly adminTrust: TrustMap;
+  readonly internalAiopsToken?: string;
 }
 
 const FIXED_AWS_ENV = {
@@ -281,8 +282,20 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ManagementConf
     const databaseUrl = readSecretFile(databasePath);
     if (!databaseUrl) throw new Error();
 
+    let internalAiopsToken: string | undefined;
+    if (env.MANAGEMENT_INTERNAL_AIOPS_TOKEN_FILE !== undefined) {
+      const aiopsTokenPath = readEnvString(env, 'MANAGEMENT_INTERNAL_AIOPS_TOKEN_FILE');
+      if (aws && aiopsTokenPath !== '/run/secrets/aiops-internal-token') {
+        throw new Error();
+      }
+      const loaded = readSecretFile(aiopsTokenPath);
+      if (!loaded) throw new Error();
+      internalAiopsToken = loaded;
+    }
+
     return Object.freeze({
       ...(aws ? { aws } : {}),
+      ...(internalAiopsToken ? { internalAiopsToken } : {}),
       MANAGEMENT_DATABASE_URL_FILE: databasePath,
       databaseUrl,
       MANAGEMENT_DB_POOL_MAX: readEnvNumber(env, 'MANAGEMENT_DB_POOL_MAX', 10, 1, 64),

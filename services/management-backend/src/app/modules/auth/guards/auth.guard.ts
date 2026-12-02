@@ -1,5 +1,8 @@
+import { timingSafeEqual } from 'node:crypto';
 import {
+  Inject,
   Injectable,
+  Optional,
   createParamDecorator,
   type CanActivate,
   type ExecutionContext,
@@ -8,6 +11,8 @@ import type { Request } from 'express';
 import { ApiError, SafeLogger } from '../../../common/errors.js';
 import { AssertionVerifier } from '../services/assertion.service.js';
 import { NonceService } from '../services/nonce.service.js';
+
+export const AIOPS_INTERNAL_TOKEN = Symbol('AIOPS_INTERNAL_TOKEN');
 
 export type UserRole = 'Viewer' | 'Operator' | 'Admin';
 
@@ -27,7 +32,8 @@ export type AuthenticatedRequest = Request & {
 };
 
 export type Policy = Readonly<
-  | { kind: 'user'; roles: readonly UserRole[] }
+  | { kind: 'user'; roles: readonly UserRole[]; allowAiopsService?: boolean }
+  | { kind: 'aiops-service' }
   | { kind: 'public-health' }
 >;
 
@@ -47,6 +53,11 @@ function attachPolicy(value: Policy): MethodDecorator & ClassDecorator {
 
 export const UserRoles = (...roles: UserRole[]) =>
   attachPolicy({ kind: 'user', roles: Object.freeze([...roles]) });
+
+export const UserOrAiopsRoles = (...roles: UserRole[]) =>
+  attachPolicy({ kind: 'user', roles: Object.freeze([...roles]), allowAiopsService: true });
+
+export const AiopsServiceOnly = () => attachPolicy({ kind: 'aiops-service' });
 
 export const PublicHealth = () => attachPolicy({ kind: 'public-health' });
 
@@ -68,6 +79,10 @@ export function routePolicy(handler: object, controller: object): Policy {
 }
 
 export function authorize(policy: Policy, principal: UserPrincipal): void {
+  if (policy.kind === 'aiops-service') {
+    if (principal.issuer !== 'infrapulse:aiops') throw new ApiError('forbidden');
+    return;
+  }
   if (policy.kind !== 'user' || !policy.roles.includes(principal.role)) {
     throw new ApiError('forbidden');
   }
@@ -86,6 +101,22 @@ function extractBearer(request: AuthenticatedRequest): string {
   return match[1];
 }
 
+function safeTokenMatch(provided: string, expected: string): boolean {
+  const a = Buffer.from(provided, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  if (a.length === 0 || a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
+}
+
+const AIOPS_SERVICE_PRINCIPAL: UserPrincipal = Object.freeze({
+  kind: 'user',
+  issuer: 'infrapulse:aiops',
+  subject: 'sasa-ai',
+  context: 'aiops-internal',
+  role: 'Operator',
+  display: 'SaSa AI',
+});
+
 @Injectable()
 export class AuthenticationGuard implements CanActivate {
   private readonly logger = new SafeLogger();
@@ -93,6 +124,7 @@ export class AuthenticationGuard implements CanActivate {
   constructor(
     private readonly verifier: AssertionVerifier,
     private readonly nonces: NonceService,
+    @Optional() @Inject(AIOPS_INTERNAL_TOKEN) private readonly internalAiopsToken?: string,
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -108,7 +140,27 @@ export class AuthenticationGuard implements CanActivate {
         return true;
       }
 
-      const verified = await this.verifier.verify(extractBearer(request), {
+      const bearer = extractBearer(request);
+      if (policy.kind === 'aiops-service') {
+        if (!this.internalAiopsToken || !safeTokenMatch(bearer, this.internalAiopsToken)) {
+          throw new ApiError('unauthorized');
+        }
+        request.principal = AIOPS_SERVICE_PRINCIPAL;
+        return true;
+      }
+
+      if (
+        policy.kind === 'user' &&
+        policy.allowAiopsService &&
+        this.internalAiopsToken &&
+        safeTokenMatch(bearer, this.internalAiopsToken)
+      ) {
+        authorize(policy, AIOPS_SERVICE_PRINCIPAL);
+        request.principal = AIOPS_SERVICE_PRINCIPAL;
+        return true;
+      }
+
+      const verified = await this.verifier.verify(bearer, {
         method: request.method,
         target: request.originalUrl,
         rawBody: request.rawBody ?? new Uint8Array(),

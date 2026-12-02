@@ -27,4 +27,5 @@ COPY apps/grafana-app/provisioning/app.yaml /etc/infrapulse-aws-provisioning/plu
 COPY apps/grafana-app/provisioning/inventory.yml /etc/infrapulse-aws-provisioning/datasources/inventory.yml
 COPY observability/grafana/provisioning/datasources/amp.yml /etc/infrapulse-aws-provisioning/datasources/amp.yml
 COPY observability/grafana/provisioning/dashboards/providers.yml /etc/infrapulse-aws-provisioning/dashboards/providers.yml
+COPY observability/grafana/provisioning/alerting/ /etc/infrapulse-aws-provisioning/alerting/
 USER 472:472

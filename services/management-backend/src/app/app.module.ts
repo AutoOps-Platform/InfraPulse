@@ -1,6 +1,7 @@
 import { Module, type DynamicModule } from '@nestjs/common';
 import type { ManagementConfig } from '../config/app.config.js';
 import type { AmpRemoteWriteFn } from '../integrations/aws/amp-remote-write.js';
+import { AiopsIncidentsModule } from './modules/aiops-incidents/aiops-incidents.module.js';
 import { AuditModule } from './modules/audit/audit.module.js';
 import { AuthModule } from './modules/auth/auth.module.js';
 import { GroupsModule } from './modules/groups/groups.module.js';
@@ -35,6 +36,7 @@ export class AppModule {
         GroupsModule,
         ServersModule,
         SslTargetsModule.register(ampRemoteWrite),
+        AiopsIncidentsModule,
         ...(onboarding ? [OnboardingModule.register(onboarding)] : []),
       ],
     };

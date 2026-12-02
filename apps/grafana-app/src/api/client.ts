@@ -12,6 +12,8 @@ import type {
   SslTarget,
   CreateSslTargetInput,
   PatchSslTargetInput,
+  AiopsIncident,
+  AiopsIncidentListResponse,
 } from './types';
 import {
   parseOnboardingProgress,
@@ -180,4 +182,10 @@ export const api = {
     request<SslTarget>(`api/v1/ssl-targets/${id(targetId)}`, 'PATCH', input),
   probeSslTarget: (targetId: string) => request<SslTarget>(`api/v1/ssl-targets/${id(targetId)}/probe`, 'POST', {}),
   deleteSslTarget: (targetId: string) => request<void>(`api/v1/ssl-targets/${id(targetId)}`, 'DELETE'),
+  aiopsIncidents: (filters?: Filters, signal?: AbortSignal) =>
+    request<AiopsIncidentListResponse>(`api/v1/aiops/incidents${query(filters)}`, 'GET', undefined, signal),
+  aiopsIncident: (incidentId: string, signal?: AbortSignal) =>
+    request<AiopsIncident>(`api/v1/aiops/incidents/${id(incidentId)}`, 'GET', undefined, signal),
+  decideAiopsIncident: (incidentId: string, decision: 'approved' | 'rejected') =>
+    request<AiopsIncident>(`api/v1/aiops/incidents/${id(incidentId)}/decision`, 'POST', { decision }),
 };

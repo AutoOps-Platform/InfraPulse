@@ -99,6 +99,14 @@ func TestManagementRouteAllowlistAndQueryBinding(t *testing.T) {
 	if got, err := managementTarget("POST", probeRoute, probeRoute); err != nil || got != "/"+probeRoute {
 		t.Error("ssl-targets probe route was rejected")
 	}
+	incidentsList := "api/v1/aiops/incidents?approval_status=pending"
+	if got, err := managementTarget("GET", incidentsList, "api/v1/aiops/incidents"); err != nil || got != "/"+incidentsList {
+		t.Error("aiops incidents list route was rejected")
+	}
+	decisionRoute := "api/v1/aiops/incidents/11111111-1111-4111-8111-111111111111/decision"
+	if got, err := managementTarget("POST", decisionRoute, decisionRoute); err != nil || got != "/"+decisionRoute {
+		t.Error("aiops incidents decision route was rejected")
+	}
 	cases := [][3]string{
 		{"GET", "https://attacker.invalid/api/v1/me", "api/v1/me"},
 		{"GET", "//attacker.invalid/api/v1/me", "api/v1/me"},
