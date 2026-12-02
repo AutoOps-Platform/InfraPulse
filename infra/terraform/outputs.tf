@@ -74,6 +74,11 @@ output "ecr_public_repository_arns" {
   value       = { for role, repository in aws_ecrpublic_repository.application : role => repository.arn }
 }
 
+output "github_actions_ecr_role_arn" {
+  description = "Least-privilege GitHub Actions OIDC IAM Role ARN for pushing and pruning InfraPulse ECR Public images; null when disabled."
+  value       = try(aws_iam_role.github_actions_ecr[0].arn, null)
+}
+
 output "ecs_cluster_name" {
   description = "Cluster on the single central EC2 host."
   value       = aws_ecs_cluster.central.name

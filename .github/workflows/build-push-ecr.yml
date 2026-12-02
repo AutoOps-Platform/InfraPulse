@@ -1,0 +1,331 @@
+name: Build and Push ECR Public Images
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      service:
+        description: "Service to build and push"
+        type: choice
+        default: all
+        options:
+          - all
+          - auto
+          - management
+          - grafana
+          - aiops
+      keep_images:
+        description: "Number of newest images to keep per ECR Public repository (1-50)"
+        type: string
+        default: "1"
+
+permissions:
+  actions: read
+  contents: read
+  id-token: write # Required for AWS IAM OIDC federation
+
+concurrency:
+  group: build-push-ecr-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  ECR_PUBLIC_REGISTRY: ${{ vars.ECR_PUBLIC_REGISTRY || 'public.ecr.aws/h5u5b6t3' }}
+  ECR_REPO_PREFIX: ${{ vars.ECR_REPO_PREFIX || 'infrapulse-lab-20261118' }}
+
+jobs:
+  check:
+    name: Detect affected services
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.set-matrix.outputs.matrix }}
+      affected_apps: ${{ steps.set-matrix.outputs.affected_apps }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Compute affected services matrix
+        id: set-matrix
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          DISPATCH_SERVICE: ${{ inputs.service }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+
+          SERVICES_JSON='[
+            {
+              "name": "management",
+              "dockerfile": "deploy/docker/aws-management.Dockerfile",
+              "tfvars_key": "management_image_digest",
+              "paths": [
+                "services/management-backend/",
+                "agents/ssm/",
+                "deploy/scripts/",
+                "deploy/agent-release.json",
+                "deploy/docker/aws-management.Dockerfile"
+              ]
+            },
+            {
+              "name": "grafana",
+              "dockerfile": "deploy/docker/aws-grafana.Dockerfile",
+              "tfvars_key": "grafana_image_digest",
+              "paths": [
+                "apps/grafana-app/",
+                "observability/grafana/provisioning/",
+                "deploy/docker/aws-grafana.Dockerfile"
+              ]
+            },
+            {
+              "name": "aiops",
+              "dockerfile": "deploy/docker/aws-aiops.Dockerfile",
+              "tfvars_key": "aiops.image_digest",
+              "paths": [
+                "services/aiops-server/app/",
+                "services/aiops-server/runbooks/",
+                "services/aiops-server/pyproject.toml",
+                "deploy/docker/aws-aiops.Dockerfile"
+              ]
+            }
+          ]'
+
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$DISPATCH_SERVICE" != "auto" ]; then
+            if [ "$DISPATCH_SERVICE" = "all" ]; then
+              AFFECTED_APPS_JSON=$(echo "$SERVICES_JSON" | jq -c '[.[].name]')
+            else
+              AFFECTED_APPS_JSON=$(jq -nc --arg svc "$DISPATCH_SERVICE" '[$svc]')
+            fi
+          else
+            if [ "$EVENT_NAME" = "pull_request" ]; then
+              BASE="$PR_BASE_SHA"
+              HEAD="$PR_HEAD_SHA"
+            else
+              BASE="$PUSH_BEFORE_SHA"
+              HEAD="$HEAD_SHA"
+              if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "${BASE}^{commit}" 2>/dev/null; then
+                if git rev-parse --verify HEAD^ >/dev/null 2>&1; then
+                  BASE="HEAD^"
+                  HEAD="HEAD"
+                else
+                  BASE=""
+                fi
+              fi
+            fi
+
+            if [ -z "$BASE" ]; then
+              echo "No base commit available -> build all services."
+              AFFECTED_APPS_JSON=$(echo "$SERVICES_JSON" | jq -c '[.[].name]')
+            else
+              echo "Diff range: BASE=$BASE HEAD=$HEAD"
+              CHANGED_FILES=$(git diff --name-only --diff-filter=ACMRT "$BASE" "$HEAD" || true)
+              echo "Changed files:"
+              printf '%s\n' "$CHANGED_FILES"
+
+              GLOBAL_CHANGED=$(printf '%s\n' "$CHANGED_FILES" \
+                | grep -E '^(\.dockerignore|\.github/workflows/build-push-ecr\.yml)$' || true)
+
+              if [ -n "$GLOBAL_CHANGED" ]; then
+                echo "Global Docker/CI file changed -> build all services."
+                AFFECTED_APPS_JSON=$(echo "$SERVICES_JSON" | jq -c '[.[].name]')
+              else
+                AFFECTED_APPS_JSON=$(echo "$SERVICES_JSON" | jq -c \
+                  --arg files "$CHANGED_FILES" '
+                  ($files | split("\n") | map(select(length > 0))) as $changed
+                  | [
+                      .[]
+                      | select(
+                          .paths as $paths
+                          | any($changed[]; . as $f
+                              | any($paths[]; . as $p
+                                  | ($f == $p) or (($p | endswith("/")) and ($f | startswith($p)))
+                              )
+                          )
+                      )
+                      | .name
+                    ]
+                ')
+              fi
+            fi
+          fi
+
+          echo "Affected services: $AFFECTED_APPS_JSON"
+          echo "affected_apps=$AFFECTED_APPS_JSON" >> "$GITHUB_OUTPUT"
+
+          if [ "$AFFECTED_APPS_JSON" = "[]" ]; then
+            echo "No affected services."
+            echo 'matrix={"include":[]}' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          MATRIX=$(jq -nc \
+            --argjson affected "$AFFECTED_APPS_JSON" \
+            --argjson services "$SERVICES_JSON" \
+            '{include: ($services | map(select(.name as $n | $affected | index($n) != null) | {name, dockerfile, tfvars_key}))}')
+
+          echo "matrix=$MATRIX"
+          echo "matrix=$MATRIX" >> "$GITHUB_OUTPUT"
+
+  docker:
+    name: Build ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    needs: check
+    if: ${{ fromJson(needs.check.outputs.matrix).include[0] != null }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.check.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Prepare image metadata
+        id: meta
+        shell: bash
+        env:
+          SERVICE_NAME: ${{ matrix.name }}
+        run: |
+          set -euo pipefail
+          REPO="${ECR_REPO_PREFIX}-${SERVICE_NAME}"
+          IMAGE="${ECR_PUBLIC_REGISTRY}/${REPO}"
+          SHA_TAG="sha-${GITHUB_SHA::7}"
+          echo "repo=$REPO" >> "$GITHUB_OUTPUT"
+          echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
+          echo "sha_tag=$SHA_TAG" >> "$GITHUB_OUTPUT"
+
+      # PR builds validate Dockerfiles locally without assuming any AWS IAM role.
+      - name: Configure AWS credentials via OIDC
+        if: ${{ github.event_name != 'pull_request' }}
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: us-east-1
+          role-session-name: infrapulse-ecr-${{ matrix.name }}-${{ github.run_id }}
+
+      - name: Login to Amazon ECR Public
+        if: ${{ github.event_name != 'pull_request' }}
+        uses: aws-actions/amazon-ecr-login@v2
+        with:
+          registry-type: public
+
+      - name: Build and Push to ECR Public (linux/amd64)
+        id: build_push
+        if: ${{ github.event_name != 'pull_request' }}
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/amd64
+          push: true
+          provenance: false
+          sbom: false
+          tags: |
+            ${{ steps.meta.outputs.image }}:latest
+            ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.sha_tag }}
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.name }}
+
+      - name: Prune old ECR Public images
+        if: ${{ github.event_name != 'pull_request' }}
+        shell: bash
+        env:
+          REPO: ${{ steps.meta.outputs.repo }}
+          IMAGE: ${{ steps.meta.outputs.image }}
+          SHA_TAG: ${{ steps.meta.outputs.sha_tag }}
+          TFVARS_KEY: ${{ matrix.tfvars_key }}
+          PUSHED_DIGEST: ${{ steps.build_push.outputs.digest }}
+          KEEP_RAW: ${{ inputs.keep_images || vars.ECR_KEEP_IMAGES || '1' }}
+        run: |
+          set -euo pipefail
+
+          if ! [[ "$KEEP_RAW" =~ ^[0-9]+$ ]] || [ "$KEEP_RAW" -lt 1 ] || [ "$KEEP_RAW" -gt 50 ]; then
+            echo "::error::keep_images must be an integer between 1 and 50 (got: $KEEP_RAW)"
+            exit 1
+          fi
+          KEEP="$KEEP_RAW"
+
+          IMAGES_JSON=$(aws ecr-public describe-images \
+            --repository-name "$REPO" \
+            --region us-east-1 \
+            --output json)
+
+          # Sort newest first; always protect PUSHED_DIGEST, then keep up to KEEP newest total.
+          PLAN_JSON=$(echo "$IMAGES_JSON" | jq -c \
+            --arg pushed "$PUSHED_DIGEST" \
+            --argjson keep "$KEEP" '
+            ((.imageDetails // []) | sort_by(.imagePushedAt) | reverse) as $sorted
+            | ($sorted | map(select(.imageDigest == $pushed)) | .[0:1]) as $protected
+            | ($sorted | map(select(.imageDigest != $pushed))) as $others
+            | ($keep - ($protected | length)) as $remaining_keep
+            | ($protected + ($others | .[0:(if $remaining_keep > 0 then $remaining_keep else 0 end)])) as $kept
+            | ($others | .[(if $remaining_keep > 0 then $remaining_keep else 0 end):]) as $to_delete
+            | {
+                total: ($sorted | length),
+                kept: ($kept | map({digest: .imageDigest, tags: (.imageTags // []), pushed_at: .imagePushedAt})),
+                to_delete: ($to_delete | map(.imageDigest))
+              }
+          ')
+
+          TOTAL=$(echo "$PLAN_JSON" | jq -r '.total')
+          DELETE_COUNT=$(echo "$PLAN_JSON" | jq -r '.to_delete | length')
+          KEPT_COUNT=$(echo "$PLAN_JSON" | jq -r '.kept | length')
+
+          echo "Repository $REPO: total=$TOTAL, keeping=$KEPT_COUNT (limit=$KEEP), deleting=$DELETE_COUNT"
+          echo "Kept images:"
+          echo "$PLAN_JSON" | jq -r '.kept[] | "  - \(.digest) tags=\(.tags | join(",")) pushed=\(.pushed_at)"'
+
+          DELETED_ACTUAL=0
+          if [ "$DELETE_COUNT" -gt 0 ]; then
+            mapfile -t DELETE_DIGESTS < <(echo "$PLAN_JSON" | jq -r '.to_delete[]')
+            # AWS ecr-public batch-delete-image accepts at most 100 image IDs per request; chunk by 50.
+            CHUNK_SIZE=50
+            for ((i = 0; i < ${#DELETE_DIGESTS[@]}; i += CHUNK_SIZE)); do
+              IDS=()
+              for ((j = i; j < i + CHUNK_SIZE && j < ${#DELETE_DIGESTS[@]}; j++)); do
+                IDS+=("imageDigest=${DELETE_DIGESTS[j]}")
+              done
+              echo "Deleting batch of ${#IDS[@]} old image(s) from $REPO..."
+              aws ecr-public batch-delete-image \
+                --repository-name "$REPO" \
+                --region us-east-1 \
+                --image-ids "${IDS[@]}" \
+                --output json
+              DELETED_ACTUAL=$((DELETED_ACTUAL + ${#IDS[@]}))
+            done
+          else
+            echo "Nothing to prune in $REPO."
+          fi
+
+          {
+            echo "### ECR Public Push: \`${REPO}\`"
+            echo ""
+            echo "| Field | Value |"
+            echo "| --- | --- |"
+            echo "| Image | \`${IMAGE}:${SHA_TAG}\` (+ \`:latest\`) |"
+            echo "| Digest | \`${PUSHED_DIGEST}\` |"
+            echo "| Terraform \`tfvars\` | \`${TFVARS_KEY} = \"${PUSHED_DIGEST}\"\` |"
+            echo "| Prune summary | Total before: **${TOTAL}** · Kept: **${KEPT_COUNT}** (limit ${KEEP}) · Deleted: **${DELETED_ACTUAL}** |"
+            echo ""
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Build only (PR validation)
+        if: ${{ github.event_name == 'pull_request' }}
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/amd64
+          push: false
+          provenance: false
+          sbom: false
+          tags: ${{ steps.meta.outputs.image }}:pr
+          cache-from: type=gha,scope=${{ matrix.name }}
