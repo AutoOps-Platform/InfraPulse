@@ -13,8 +13,9 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import os
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit
 
@@ -208,12 +209,25 @@ class AMPClient:
             if (resolved_access_key and resolved_secret_key)
             else None
         )
+        self._dynamic_credentials: AwsStaticCredentials | None = None
+        self._dynamic_credentials_expiry: datetime | None = None
         self.timeout_seconds = (
             float(timeout_seconds)
             if timeout_seconds is not None
             else (float(settings.AMP_TIMEOUT_SECONDS) if settings else 10.0)
         )
         self._client = http_client
+
+    @staticmethod
+    def _ecs_credentials_uri() -> str | None:
+        """Return ECS task metadata credentials URI when running under an ECS task role."""
+        rel_uri = os.environ.get("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "").strip()
+        if rel_uri:
+            return f"http://169.254.170.2{rel_uri}"
+        full_uri = os.environ.get("AWS_CONTAINER_CREDENTIALS_FULL_URI", "").strip()
+        if full_uri:
+            return full_uri
+        return None
 
     @staticmethod
     def _normalize_endpoint(raw_endpoint: str) -> str:
@@ -231,11 +245,74 @@ class AMPClient:
 
     @property
     def has_credentials(self) -> bool:
-        """Return True when static AWS credentials are available for SigV4 signing."""
-        return self._credentials is not None
+        """Return True when static or ECS task role AWS credentials are available for SigV4 signing."""
+        return self._credentials is not None or self._ecs_credentials_uri() is not None
 
-    def _build_headers(self, url: str, body: str, *, now: datetime | None = None) -> dict[str, str]:
+    async def _resolve_credentials(
+        self,
+        client: httpx.AsyncClient,
+        *,
+        now: datetime | None = None,
+    ) -> AwsStaticCredentials | None:
+        """Resolve static AWS credentials or fetch/cache temporary ECS Task Role credentials."""
         if self._credentials is not None:
+            return self._credentials
+
+        ecs_uri = self._ecs_credentials_uri()
+        if not ecs_uri:
+            return None
+
+        utc_now = now.astimezone(timezone.utc) if (now and now.tzinfo) else (
+            now.replace(tzinfo=timezone.utc) if now else datetime.now(timezone.utc)
+        )
+        if (
+            self._dynamic_credentials is not None
+            and self._dynamic_credentials_expiry is not None
+            and utc_now < (self._dynamic_credentials_expiry - timedelta(seconds=60))
+        ):
+            return self._dynamic_credentials
+
+        req_headers: dict[str, str] = {}
+        auth_token = os.environ.get("AWS_CONTAINER_AUTHORIZATION_TOKEN", "").strip()
+        if auth_token:
+            req_headers["Authorization"] = auth_token
+
+        try:
+            resp = await client.get(ecs_uri, headers=req_headers)
+            resp.raise_for_status()
+            payload = resp.json()
+            access_key = str(payload["AccessKeyId"]).strip()
+            secret_key = str(payload["SecretAccessKey"]).strip()
+            token = str(payload.get("Token") or "").strip() or None
+            exp_raw = str(payload.get("Expiration") or "").strip()
+            if exp_raw.endswith("Z"):
+                exp_raw = exp_raw[:-1] + "+00:00"
+            expiry = (
+                datetime.fromisoformat(exp_raw).astimezone(timezone.utc)
+                if exp_raw
+                else utc_now + timedelta(minutes=15)
+            )
+        except Exception as exc:
+            raise AMPQueryError(f"Failed to load ECS Task Role AWS credentials: {exc}") from exc
+
+        self._dynamic_credentials = AwsStaticCredentials(
+            access_key_id=access_key,
+            secret_access_key=secret_key,
+            session_token=token,
+        )
+        self._dynamic_credentials_expiry = expiry
+        return self._dynamic_credentials
+
+    def _build_headers(
+        self,
+        url: str,
+        body: str,
+        *,
+        now: datetime | None = None,
+        credentials: AwsStaticCredentials | None = None,
+    ) -> dict[str, str]:
+        effective_creds = credentials or self._credentials
+        if effective_creds is not None:
             return sign_sigv4(
                 method="POST",
                 url=url,
@@ -243,7 +320,7 @@ class AMPClient:
                 service=self.SERVICE_NAME,
                 body=body,
                 content_type=self.CONTENT_TYPE,
-                credentials=self._credentials,
+                credentials=effective_creds,
                 now=now,
             )
         return {"content-type": self.CONTENT_TYPE}
@@ -260,12 +337,15 @@ class AMPClient:
 
         url = f"{self.endpoint}{path}"
         body = urlencode(form_fields)
-        headers = self._build_headers(url, body, now=now)
 
         owns_client = self._client is None
         client = self._client or httpx.AsyncClient(timeout=self.timeout_seconds)
         try:
+            creds = await self._resolve_credentials(client, now=now)
+            headers = self._build_headers(url, body, now=now, credentials=creds)
             response = await client.post(url, headers=headers, content=body.encode("utf-8"))
+        except AMPQueryError:
+            raise
         except httpx.HTTPError as exc:
             raise AMPQueryError(f"AMP transport error: {exc}") from exc
         finally:

@@ -11,7 +11,18 @@ import os
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, Field, SecretStr
+from pydantic import BaseModel, Field, SecretStr, model_validator
+
+_SECRET_FILE_ENV_MAP: tuple[tuple[str, str], ...] = (
+    ("AIOPS_WEBHOOK_SECRET", "AIOPS_WEBHOOK_SECRET_FILE"),
+    ("AIOPS_INTERNAL_API_KEY", "AIOPS_INTERNAL_API_KEY_FILE"),
+    ("DEEPSEEK_API_KEY", "DEEPSEEK_API_KEY_FILE"),
+    ("GEMINI_API_KEY", "GEMINI_API_KEY_FILE"),
+    ("TELEGRAM_BOT_TOKEN", "TELEGRAM_BOT_TOKEN_FILE"),
+    ("TELEGRAM_ADMIN_CHAT_ID", "TELEGRAM_ADMIN_CHAT_ID_FILE"),
+    ("TELEGRAM_WEBHOOK_SECRET", "TELEGRAM_WEBHOOK_SECRET_FILE"),
+    ("MANAGEMENT_API_TOKEN", "MANAGEMENT_API_TOKEN_FILE"),
+)
 
 try:
     from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -112,9 +123,39 @@ class AIOpsSettings(BaseSettings if _HAS_PYDANTIC_SETTINGS else BaseModel):  # t
     TELEGRAM_WEBHOOK_SECRET: SecretStr = Field(default=SecretStr(""))
     TELEGRAM_POLLING_ENABLED: bool = False
     TELEGRAM_POLL_INTERVAL_SECONDS: float = Field(default=2.0, gt=0.1, le=60.0)
+    TELEGRAM_APPROVAL_TTL_SECONDS: int = Field(default=86400, ge=60, le=604800)
 
     # Opt-in live connectivity test flag
     AIOPS_RUN_LIVE_TESTS: bool = False
+
+    @model_validator(mode="before")
+    @classmethod
+    def _load_secret_files(cls, data: object) -> object:
+        """Populate secret fields from `*_FILE` paths (e.g. `/run/secrets/*` on ECS) when unset."""
+        if not isinstance(data, dict):
+            return data
+        merged = dict(data)
+        for field_name, file_env_name in _SECRET_FILE_ENV_MAP:
+            existing = merged.get(field_name)
+            if existing is not None:
+                raw_existing = (
+                    existing.get_secret_value()
+                    if isinstance(existing, SecretStr)
+                    else str(existing)
+                )
+                if raw_existing.strip():
+                    continue
+            if os.environ.get(field_name, "").strip():
+                continue
+            file_path_raw = os.environ.get(file_env_name, "").strip()
+            if not file_path_raw:
+                continue
+            secret_path = Path(file_path_raw)
+            if secret_path.is_file():
+                secret_value = secret_path.read_text(encoding="utf-8").strip()
+                if secret_value:
+                    merged[field_name] = secret_value
+        return merged
 
     @classmethod
     def from_env(cls, dotenv_path: Path | None = None, **overrides: object) -> AIOpsSettings:

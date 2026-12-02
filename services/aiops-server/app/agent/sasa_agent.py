@@ -19,12 +19,13 @@ import uuid
 from typing import Any
 
 from app.agent.prompts import build_rca_user_prompt, build_system_prompt
-from app.approvals.telegram import TelegramHITLService
+from app.approvals.telegram import ApprovalRecord, TelegramHITLService
 from app.config import AIOpsSettings
 from app.decision.jev_client import JevDecisionClient
 from app.decision.policy_gate import DeterministicPolicyGate
 from app.guardrails.dedup import AlertDeduplicator, ResponseCache
 from app.guardrails.sanitizer import InputSanitizer
+from app.integrations.management_client import ManagementIncidentClient
 from app.providers.base import BaseLLMProvider, InferenceRequest, InferenceResponse, ProviderError
 from app.providers.deepseek import DeepSeekProvider
 from app.providers.gemini import GeminiProvider
@@ -59,6 +60,7 @@ class SaSaAgent:
         rag_pipeline: RunbookRAGPipeline | None = None,
         mcp_tools: MCPToolRegistry | None = None,
         telegram_service: TelegramHITLService | None = None,
+        management_client: ManagementIncidentClient | None = None,
     ) -> None:
         self.settings = settings or AIOpsSettings.from_env()
         self.llm_provider = llm_provider or self._create_default_provider()
@@ -75,7 +77,32 @@ class SaSaAgent:
         self.rag_pipeline = rag_pipeline or RunbookRAGPipeline()
         self.mcp_tools = mcp_tools or self._create_default_mcp_tools()
         self.telegram_service = telegram_service or TelegramHITLService(self.settings)
+        self.management_client = management_client or ManagementIncidentClient(self.settings)
         self._last_policy_by_fingerprint: dict[str, PolicyDecision] = {}
+
+        if hasattr(self.telegram_service, "set_decision_hooks"):
+            async def _persist_decision(record: ApprovalRecord) -> None:
+                await self.management_client.record_decision_by_approval(
+                    approval_id=record.approval_id,
+                    decision=record.status.value,
+                    decided_by=f"telegram:{record.decided_by or 'admin'}",
+                )
+
+            async def _persist_fallback(
+                approval_id: str,
+                decision: str,
+                decided_by: str,
+            ) -> tuple[int, dict[str, Any] | None]:
+                return await self.management_client.record_decision_by_approval(
+                    approval_id=approval_id,
+                    decision=decision,
+                    decided_by=decided_by,
+                )
+
+            self.telegram_service.set_decision_hooks(
+                on_decision=_persist_decision,
+                on_decision_fallback=_persist_fallback,
+            )
 
     def _create_default_provider(self) -> BaseLLMProvider:
         try:
@@ -395,6 +422,14 @@ class SaSaAgent:
             )
             jev_resp = self.jev_client.evaluate_heuristic(jev_req)
             policy = self.policy_gate.enforce(jev_resp, alert_status=AlertStatus.RESOLVED)
+            tg_resolved_receipt: dict[str, Any] | None = None
+            if hasattr(self.telegram_service, "notify_resolved"):
+                tg_res = await self.telegram_service.notify_resolved(
+                    alert,
+                    fingerprint=fingerprint,
+                )
+                tg_resolved_receipt = tg_res.model_dump()
+            await self.management_client.resolve_by_fingerprint(fingerprint)
             latency_ms = round((time.perf_counter() - started) * 1000.0, 2)
             trace = PipelineTraceMetadata(
                 correlation_id=correlation_id,
@@ -409,6 +444,7 @@ class SaSaAgent:
                 strategy=policy.strategy,
                 policy_decision=policy,
                 notification_message=self._format_notification(alert, policy, None),
+                telegram_receipt=tg_resolved_receipt,
                 trace=trace,
             )
 
@@ -476,6 +512,16 @@ class SaSaAgent:
             tg_receipt = await self.telegram_service.notify_and_request_approval(
                 alert, policy, cached, fingerprint=fingerprint
             )
+            tg_receipt_dict = tg_receipt.model_dump()
+            await self.management_client.record_incident(
+                alert=alert,
+                policy=policy,
+                rca=cached,
+                fingerprint=fingerprint,
+                correlation_id=correlation_id,
+                mcp_tools=cached.intended_tools,
+                telegram_receipt=tg_receipt_dict,
+            )
             latency_ms = round((time.perf_counter() - started) * 1000.0, 2)
             trace = PipelineTraceMetadata(
                 correlation_id=correlation_id,
@@ -495,7 +541,7 @@ class SaSaAgent:
                 policy_decision=policy,
                 rca_report=cached,
                 notification_message=self._format_notification(alert, policy, cached),
-                telegram_receipt=tg_receipt.model_dump(),
+                telegram_receipt=tg_receipt_dict,
                 trace=trace,
             )
 
@@ -569,12 +615,22 @@ class SaSaAgent:
         self.deduplicator.record(fingerprint)
         self.response_cache.set(fingerprint, rca_report)
 
-        # Stage 8: Telegram Notification & HITL Approval Dispatch
+        # Stage 8: Telegram Notification & HITL Approval Dispatch + DB Persistence
         tg_receipt = await self.telegram_service.notify_and_request_approval(
             alert,
             policy,
             rca_report,
             fingerprint=fingerprint,
+        )
+        tg_receipt_dict = tg_receipt.model_dump()
+        await self.management_client.record_incident(
+            alert=alert,
+            policy=policy,
+            rca=rca_report,
+            fingerprint=fingerprint,
+            correlation_id=correlation_id,
+            mcp_tools=executed_tools,
+            telegram_receipt=tg_receipt_dict,
         )
 
         latency_ms = round((time.perf_counter() - started) * 1000.0, 2)
@@ -598,7 +654,7 @@ class SaSaAgent:
             policy_decision=policy,
             rca_report=rca_report,
             notification_message=self._format_notification(alert, policy, rca_report),
-            telegram_receipt=tg_receipt.model_dump(),
+            telegram_receipt=tg_receipt_dict,
             executed_action_result=executed_action_result,
             trace=trace,
         )

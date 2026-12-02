@@ -627,8 +627,39 @@ class MCPToolRegistry:
         url = f"{self.management_api_base_url}/api/v1/servers/{quote(clean_server, safe='')}"
         owns_client = self._client is None
         client = self._client or httpx.AsyncClient(timeout=self.management_api_timeout_seconds)
+        is_uuid_id = bool(
+            re.fullmatch(
+                r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}",
+                clean_server,
+            )
+        )
+        matched_from_list: dict[str, Any] | None = None
         try:
             resp = await client.get(url, headers=self._management_headers())
+            if resp.status_code in (400, 404) and not is_uuid_id:
+                try:
+                    list_url = (
+                        f"{self.management_api_base_url}/api/v1/servers"
+                        f"?name={quote(clean_server, safe='')}&limit=5"
+                    )
+                    list_resp = await client.get(list_url, headers=self._management_headers())
+                    if list_resp.status_code == 200:
+                        list_payload = list_resp.json()
+                        items = (
+                            list_payload.get("items")
+                            if isinstance(list_payload, dict)
+                            else list_payload
+                        )
+                        if isinstance(items, list):
+                            for candidate in items:
+                                if (
+                                    isinstance(candidate, dict)
+                                    and str(candidate.get("name") or "").lower() == clean_server.lower()
+                                ):
+                                    matched_from_list = candidate
+                                    break
+                except Exception:
+                    matched_from_list = None
         except httpx.HTTPError as exc:
             return MCPToolCallResult(
                 tool_name="get_server_context",
@@ -643,32 +674,35 @@ class MCPToolRegistry:
             if owns_client:
                 await client.aclose()
 
-        if resp.status_code != 200:
-            return MCPToolCallResult(
-                tool_name="get_server_context",
-                success=False,
-                degraded=True,
-                error=f"Management API HTTP {resp.status_code}: {resp.text[:200]}",
-                source="management_api_error",
-                data={"server_id": clean_server, "status_code": resp.status_code},
-                formatted_context=(
-                    f"Management API `get_server_context` returned HTTP {resp.status_code} "
-                    f"for `{clean_server}`."
-                ),
-            )
+        if matched_from_list is not None:
+            payload = matched_from_list
+        else:
+            if resp.status_code != 200:
+                return MCPToolCallResult(
+                    tool_name="get_server_context",
+                    success=False,
+                    degraded=True,
+                    error=f"Management API HTTP {resp.status_code}: {resp.text[:200]}",
+                    source="management_api_error",
+                    data={"server_id": clean_server, "status_code": resp.status_code},
+                    formatted_context=(
+                        f"Management API `get_server_context` returned HTTP {resp.status_code} "
+                        f"for `{clean_server}`."
+                    ),
+                )
 
-        try:
-            payload = resp.json()
-        except ValueError as exc:
-            return MCPToolCallResult(
-                tool_name="get_server_context",
-                success=False,
-                degraded=True,
-                error=f"Invalid JSON from Management API: {exc}",
-                source="management_api_error",
-                data={"server_id": clean_server},
-                formatted_context=f"Management API returned invalid JSON for `{clean_server}`.",
-            )
+            try:
+                payload = resp.json()
+            except ValueError as exc:
+                return MCPToolCallResult(
+                    tool_name="get_server_context",
+                    success=False,
+                    degraded=True,
+                    error=f"Invalid JSON from Management API: {exc}",
+                    source="management_api_error",
+                    data={"server_id": clean_server},
+                    formatted_context=f"Management API returned invalid JSON for `{clean_server}`.",
+                )
 
         if not isinstance(payload, dict):
             return MCPToolCallResult(

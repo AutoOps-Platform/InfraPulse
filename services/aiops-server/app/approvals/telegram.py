@@ -21,6 +21,7 @@ import contextlib
 import logging
 import time
 import uuid
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any
@@ -133,16 +134,33 @@ class TelegramHITLService:
         settings: AIOpsSettings | None = None,
         *,
         http_client: httpx.AsyncClient | None = None,
-        approval_ttl_seconds: int = 900,
+        approval_ttl_seconds: int | None = None,
     ) -> None:
         self.settings = settings or AIOpsSettings.from_env()
         self._client = http_client
-        self.approval_ttl_seconds = max(60, approval_ttl_seconds)
+        resolved_ttl = (
+            approval_ttl_seconds
+            if approval_ttl_seconds is not None
+            else int(getattr(self.settings, "TELEGRAM_APPROVAL_TTL_SECONDS", 86400))
+        )
+        self.approval_ttl_seconds = max(60, resolved_ttl)
         self._approvals: dict[str, ApprovalRecord] = {}
         self._processed_callbacks: set[str] = set()
         self._last_update_id: int = 0
         self._polling_task: asyncio.Task[None] | None = None
         self._stop_event: asyncio.Event | None = None
+        self._on_decision: Callable[[ApprovalRecord], Awaitable[None]] | None = None
+        self._on_decision_fallback: Callable[[str, str, str], Awaitable[tuple[int, dict[str, Any] | None]]] | None = None
+
+    def set_decision_hooks(
+        self,
+        *,
+        on_decision: Callable[[ApprovalRecord], Awaitable[None]] | None = None,
+        on_decision_fallback: Callable[[str, str, str], Awaitable[tuple[int, dict[str, Any] | None]]] | None = None,
+    ) -> None:
+        """Attach optional async persistence callbacks invoked when admin approves/rejects."""
+        self._on_decision = on_decision
+        self._on_decision_fallback = on_decision_fallback
 
     @property
     def admin_chat_id(self) -> str:
@@ -341,6 +359,94 @@ class TelegramHITLService:
             if owns_client:
                 await client.aclose()
 
+    async def notify_resolved(
+        self,
+        alert: AlertItem,
+        *,
+        fingerprint: str,
+    ) -> TelegramDeliveryReceipt:
+        """Send a `🟢 [RESOLVED]` notification to Telegram when a firing alert clears."""
+        lines = [
+            "🟢 [RESOLVED - INCIDENT CLEARED]",
+            f"• Domain: {alert.domain.upper()} | Target: {alert.target_id}",
+            f"• Server: {alert.server_id}",
+            f"• Alert: {alert.alert_name}",
+            f"• Fingerprint: {fingerprint}",
+            f"• Resolved at: {datetime.now(UTC).strftime('%Y-%m-%d %H:%M:%S UTC')}",
+        ]
+        summary = alert.annotations.get("summary") or alert.annotations.get("description")
+        if summary:
+            lines.append(f"• Summary: {summary}")
+        message_text = "\n".join(lines)
+
+        if not self.is_bot_configured:
+            return TelegramDeliveryReceipt(
+                approval_id=None,
+                admin_chat_id=self.admin_chat_id,
+                bot_configured=False,
+                sent_live=False,
+                approval_status=ApprovalStatus.NOT_REQUIRED,
+                message_text=message_text,
+                detail="Telegram bot not configured; resolved notification prepared offline.",
+            )
+
+        url = f"https://api.telegram.org/bot{self.bot_token}/sendMessage"
+        payload = {"chat_id": self.admin_chat_id, "text": message_text}
+        owns_client = self._client is None
+        client = self._client or httpx.AsyncClient(timeout=10.0)
+        try:
+            resp = await client.post(url, json=payload)
+            if resp.status_code == 200:
+                body = resp.json()
+                msg_id = (body.get("result") or {}).get("message_id")
+                return TelegramDeliveryReceipt(
+                    approval_id=None,
+                    admin_chat_id=self.admin_chat_id,
+                    bot_configured=True,
+                    sent_live=True,
+                    approval_status=ApprovalStatus.NOT_REQUIRED,
+                    message_text=message_text,
+                    telegram_message_id=msg_id,
+                    detail="Delivered live resolved notification to Telegram Bot API.",
+                )
+            return TelegramDeliveryReceipt(
+                approval_id=None,
+                admin_chat_id=self.admin_chat_id,
+                bot_configured=True,
+                sent_live=False,
+                approval_status=ApprovalStatus.NOT_REQUIRED,
+                message_text=message_text,
+                detail=f"Telegram API returned HTTP {resp.status_code}.",
+            )
+        except httpx.HTTPError as exc:
+            return TelegramDeliveryReceipt(
+                approval_id=None,
+                admin_chat_id=self.admin_chat_id,
+                bot_configured=True,
+                sent_live=False,
+                approval_status=ApprovalStatus.NOT_REQUIRED,
+                message_text=message_text,
+                detail=f"Telegram transport error: {exc}",
+            )
+        finally:
+            if owns_client:
+                await client.aclose()
+
+    async def _send_chat_note(self, text: str) -> None:
+        """Send a short non-fatal confirmation message to the configured admin chat."""
+        if not self.is_bot_configured:
+            return
+        url = f"https://api.telegram.org/bot{self.bot_token}/sendMessage"
+        owns_client = self._client is None
+        client = self._client or httpx.AsyncClient(timeout=10.0)
+        try:
+            await client.post(url, json={"chat_id": self.admin_chat_id, "text": text[:1000]})
+        except httpx.HTTPError:
+            pass
+        finally:
+            if owns_client:
+                await client.aclose()
+
     def process_callback(
         self,
         callback: TelegramCallbackPayload | dict[str, Any],
@@ -417,6 +523,31 @@ class TelegramHITLService:
             if owns_client:
                 await client.aclose()
 
+    async def delete_webhook(self, *, drop_pending_updates: bool = False) -> bool:
+        """Delete any stale Telegram webhook so `getUpdates` long-polling does not hit HTTP 409."""
+        if not self.is_bot_configured:
+            return False
+        url = f"https://api.telegram.org/bot{self.bot_token}/deleteWebhook"
+        owns_client = self._client is None
+        client = self._client or httpx.AsyncClient(timeout=10.0)
+        try:
+            resp = await client.post(url, json={"drop_pending_updates": drop_pending_updates})
+            if resp.status_code == 200:
+                body = resp.json()
+                ok = bool(body.get("ok", False))
+                if ok:
+                    logger.info(
+                        "Cleared Telegram webhook before polling (drop_pending_updates=%s).",
+                        drop_pending_updates,
+                    )
+                return ok
+            return False
+        except (httpx.HTTPError, ValueError):
+            return False
+        finally:
+            if owns_client:
+                await client.aclose()
+
     async def poll_updates_once(self) -> list[ApprovalRecord]:
         """Fetch pending Telegram updates via `getUpdates` and process HITL callback queries."""
         if not self.is_bot_configured:
@@ -431,7 +562,14 @@ class TelegramHITLService:
         client = self._client or httpx.AsyncClient(timeout=15.0)
         try:
             resp = await client.get(url, params=params)
+            if resp.status_code == 409:
+                logger.warning(
+                    "Telegram getUpdates returned 409 Conflict (stale webhook active); clearing webhook."
+                )
+                await self.delete_webhook(drop_pending_updates=False)
+                return []
             if resp.status_code != 200:
+                logger.warning("Telegram getUpdates returned HTTP %s.", resp.status_code)
                 return []
             body = resp.json()
         except (httpx.HTTPError, ValueError):
@@ -461,11 +599,66 @@ class TelegramHITLService:
             try:
                 record = self.process_callback(cb_payload)
                 processed.append(record)
+                if self._on_decision is not None:
+                    await self._on_decision(record)
                 await self.answer_callback_query(
                     cb_payload.callback_id,
                     f"Recorded: {record.status.value.upper()} ({record.approval_id})",
                 )
-            except (PermissionError, KeyError, ValueError) as exc:
+                icon = "✅" if record.status == ApprovalStatus.APPROVED else "❌"
+                await self._send_chat_note(
+                    f"{icon} Đã lưu quyết định {record.status.value.upper()} vào database.\n"
+                    f"• Approval ID: {record.approval_id}\n"
+                    f"• Alert: {record.alert_name} ({record.server_id})\n"
+                    f"• Action: {record.proposed_action_id or 'manual-review'}"
+                )
+            except KeyError as exc:
+                handled_fallback = False
+                if self._on_decision_fallback is not None:
+                    parts = cb_payload.data.split("|")
+                    if (
+                        len(parts) >= 2
+                        and parts[0] in {"approve", "reject"}
+                        and str(cb_payload.chat_id).strip() == self.admin_chat_id
+                        and str(cb_payload.user_id).strip() == self.admin_chat_id
+                        and cb_payload.callback_id not in self._processed_callbacks
+                    ):
+                        decision_str = "approved" if parts[0] == "approve" else "rejected"
+                        approval_id = parts[1]
+                        status_code, db_incident = await self._on_decision_fallback(
+                            approval_id,
+                            decision_str,
+                            f"telegram:{cb_payload.user_id}",
+                        )
+                        if status_code == 200:
+                            self._processed_callbacks.add(cb_payload.callback_id)
+                            handled_fallback = True
+                            await self.answer_callback_query(
+                                cb_payload.callback_id,
+                                f"Recorded in DB: {decision_str.upper()} ({approval_id})",
+                            )
+                            icon = "✅" if decision_str == "approved" else "❌"
+                            alert_label = (
+                                f"\n• Alert: {db_incident.get('alertName')} ({db_incident.get('serverId')})"
+                                if isinstance(db_incident, dict) and db_incident.get("alertName")
+                                else ""
+                            )
+                            await self._send_chat_note(
+                                f"{icon} Đã lưu quyết định {decision_str.upper()} vào database.\n"
+                                f"• Approval ID: {approval_id}{alert_label}"
+                            )
+                        elif status_code == 409:
+                            handled_fallback = True
+                            await self.answer_callback_query(
+                                cb_payload.callback_id,
+                                f"Already finalized in DB ({approval_id})",
+                            )
+                if not handled_fallback:
+                    await self.answer_callback_query(
+                        cb_payload.callback_id,
+                        f"Unable to process decision: {exc}",
+                    )
+            except (PermissionError, ValueError) as exc:
                 await self.answer_callback_query(
                     cb_payload.callback_id,
                     f"Unable to process decision: {exc}",
@@ -490,6 +683,8 @@ class TelegramHITLService:
             return False
         if self.is_polling_active:
             return True
+        # Clear any stale webhook (e.g. old dev ngrok tunnel) without dropping queued clicks.
+        await self.delete_webhook(drop_pending_updates=False)
         self._stop_event = asyncio.Event()
         self._polling_task = asyncio.create_task(
             self._polling_loop(),

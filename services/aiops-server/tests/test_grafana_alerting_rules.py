@@ -117,13 +117,10 @@ def test_contact_point_webhook_config_and_zero_hardcoded_secrets() -> None:
     assert receiver["type"] == "webhook"
 
     settings = receiver["settings"]
-    assert settings["url"] == (
-        "${INFRAPULSE_AIOPS_WEBHOOK_URL:-http://127.0.0.1:8001/api/v1/webhooks/grafana}"
-    )
+    assert settings["url"] == "${INFRAPULSE_AIOPS_WEBHOOK_URL}"
     assert settings["httpMethod"] == "POST"
-
-    headers = settings.get("extra_headers", {})
-    assert headers.get("X-AIOps-Webhook-Token") == "${AIOPS_WEBHOOK_SECRET}"
+    assert settings["authorization_scheme"] == "Bearer"
+    assert settings["authorization_credentials"] == "${AIOPS_WEBHOOK_SECRET}"
 
 
 def test_notification_policy_routes_infrapulse_alerts_to_aiops_webhook() -> None:

@@ -59,8 +59,16 @@ def _get_secret_value(settings: Any, attr_name: str) -> str:
     return str(raw).strip()
 
 
-def _verify_webhook_secret(request: Request, x_aiops_webhook_token: str | None) -> None:
-    """Verify shared Grafana webhook token (`AIOPS_WEBHOOK_SECRET`), failing closed in production."""
+def _verify_webhook_secret(
+    request: Request,
+    x_aiops_webhook_token: str | None,
+    authorization: str | None = None,
+) -> None:
+    """Verify shared Grafana webhook token (`AIOPS_WEBHOOK_SECRET`), failing closed in production.
+
+    Accepts either `X-AIOps-Webhook-Token: <secret>` or `Authorization: Bearer <secret>`
+    (Grafana's native webhook `authorization_scheme: Bearer` setting).
+    """
     settings = request.app.state.sasa_agent.settings
     expected = _get_secret_value(settings, "AIOPS_WEBHOOK_SECRET")
     if not expected:
@@ -71,6 +79,10 @@ def _verify_webhook_secret(request: Request, x_aiops_webhook_token: str | None) 
             )
         return
     provided = (x_aiops_webhook_token or "").strip()
+    if not provided and authorization:
+        auth_val = authorization.strip()
+        if auth_val.lower().startswith("bearer "):
+            provided = auth_val[7:].strip()
     if not provided or not hmac.compare_digest(expected, provided):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -134,10 +146,11 @@ async def receive_grafana_webhook(
     payload: AlertWebhookPayload,
     request: Request,
     x_aiops_webhook_token: str | None = Header(default=None),
+    authorization: str | None = Header(default=None),
     x_correlation_id: str | None = Header(default=None),
 ) -> WebhookProcessingResult:
     """Ingest a Grafana alert webhook and run the full Jev + RAG + MCP + SaSa AI + Telegram pipeline."""
-    _verify_webhook_secret(request, x_aiops_webhook_token)
+    _verify_webhook_secret(request, x_aiops_webhook_token, authorization)
     agent = request.app.state.sasa_agent
     try:
         return await agent.process_webhook(payload, correlation_id=x_correlation_id)
@@ -278,6 +291,12 @@ async def telegram_approval_callback(
     try:
         callback_payload = agent.telegram_service.parse_telegram_update(payload)
         record = agent.telegram_service.process_callback(callback_payload)
+        if hasattr(agent, "management_client"):
+            await agent.management_client.record_decision_by_approval(
+                approval_id=record.approval_id,
+                decision=record.status.value,
+                decided_by=f"telegram:{record.decided_by or callback_payload.user_id}",
+            )
         await agent.telegram_service.answer_callback_query(
             callback_payload.callback_id,
             f"Decision recorded: {record.status.value.upper()} ({record.approval_id})",
