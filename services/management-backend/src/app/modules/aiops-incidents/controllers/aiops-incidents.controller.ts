@@ -1,0 +1,103 @@
+import {
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  Param,
+  Patch,
+  Post,
+  Query,
+  Req,
+} from '@nestjs/common';
+import {
+  ApiBearerAuth,
+  ApiCreatedResponse,
+  ApiOkResponse,
+  ApiOperation,
+  ApiResponse,
+  ApiTags,
+} from '@nestjs/swagger';
+import {
+  AiopsServiceOnly,
+  CurrentUser,
+  UserRoles,
+  type UserPrincipal,
+} from '../../auth/guards/auth.guard.js';
+import {
+  AiopsIncidentDto,
+  RecordAiopsIncidentDto,
+  RecordApprovalDecisionDto,
+  ResolveAiopsIncidentDto,
+} from '../dto/aiops-incidents.dto.js';
+import { AiopsIncidentsService } from '../services/aiops-incidents.service.js';
+
+type AuditRequest = { managementRequestId: string };
+
+@ApiTags('AIOps Incidents')
+@ApiBearerAuth('AdminAssertion')
+@ApiResponse({ status: 401, description: 'Invalid assertion or internal token' })
+@ApiResponse({ status: 403, description: 'Role not allowed' })
+@ApiResponse({ status: 503, description: 'Dependency/audit unavailable' })
+@Controller('api/v1/aiops/incidents')
+export class AiopsIncidentsController {
+  constructor(private readonly service: AiopsIncidentsService) {}
+
+  @Get()
+  @UserRoles('Viewer', 'Operator', 'Admin')
+  @ApiOkResponse({ description: 'List AIOps incident history and approval status.' })
+  @ApiOperation({ summary: 'List AIOps incidents' })
+  list(@Query() query: Record<string, unknown>) {
+    return this.service.list(query);
+  }
+
+  @Post()
+  @AiopsServiceOnly()
+  @ApiCreatedResponse({ type: AiopsIncidentDto })
+  @ApiOperation({ summary: 'Record an AIOps incident analyzed by SaSa AI' })
+  record(@Body() input: RecordAiopsIncidentDto) {
+    return this.service.recordFromAiops(input);
+  }
+
+  @Post('resolve')
+  @HttpCode(200)
+  @AiopsServiceOnly()
+  @ApiOkResponse({ description: 'Marks matching active firing incidents as resolved.' })
+  @ApiOperation({ summary: 'Mark active AIOps incidents resolved by fingerprint' })
+  resolve(@Body() input: ResolveAiopsIncidentDto) {
+    return this.service.resolveByFingerprint(input);
+  }
+
+  @Patch('by-approval/:approvalId/decision')
+  @HttpCode(200)
+  @AiopsServiceOnly()
+  @ApiOkResponse({ type: AiopsIncidentDto })
+  @ApiOperation({ summary: 'Persist Telegram HITL approval decision by approval_id' })
+  decideByApprovalId(
+    @Param('approvalId') approvalId: string,
+    @Body() input: RecordApprovalDecisionDto,
+  ) {
+    return this.service.decideByApprovalId(approvalId, input);
+  }
+
+  @Get(':id')
+  @UserRoles('Viewer', 'Operator', 'Admin')
+  @ApiOkResponse({ type: AiopsIncidentDto })
+  @ApiOperation({ summary: 'Get AIOps incident detail' })
+  get(@Param('id') id: string) {
+    return this.service.get(id);
+  }
+
+  @Post(':id/decision')
+  @HttpCode(200)
+  @UserRoles('Admin')
+  @ApiOkResponse({ type: AiopsIncidentDto })
+  @ApiOperation({ summary: 'Record Admin approval or rejection decision in database' })
+  decide(
+    @Param('id') id: string,
+    @Body() input: RecordApprovalDecisionDto,
+    @CurrentUser() actor: UserPrincipal,
+    @Req() req: AuditRequest,
+  ) {
+    return this.service.decideById(id, input, actor, req.managementRequestId);
+  }
+}

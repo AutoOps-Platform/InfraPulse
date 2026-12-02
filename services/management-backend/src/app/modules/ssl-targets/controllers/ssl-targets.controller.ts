@@ -18,7 +18,12 @@ import {
   ApiResponse,
   ApiTags,
 } from '@nestjs/swagger';
-import { CurrentUser, UserRoles, type UserPrincipal } from '../../auth/guards/auth.guard.js';
+import {
+  CurrentUser,
+  UserOrAiopsRoles,
+  UserRoles,
+  type UserPrincipal,
+} from '../../auth/guards/auth.guard.js';
 import { CreateSslTargetDto, PatchSslTargetDto, SslTargetDto } from '../dto/ssl-targets.dto.js';
 import { SslTargetsService } from '../services/ssl-targets.service.js';
 
@@ -34,7 +39,7 @@ export class SslTargetsController {
   constructor(private readonly service: SslTargetsService) {}
 
   @Get()
-  @UserRoles('Viewer', 'Operator', 'Admin')
+  @UserOrAiopsRoles('Viewer', 'Operator', 'Admin')
   @ApiOkResponse({ description: 'Configured external HTTPS SSL targets.' })
   @ApiOperation({ summary: 'List SSL targets' })
   list() {
@@ -76,7 +81,7 @@ export class SslTargetsController {
 
   @Post(':id/probe')
   @HttpCode(200)
-  @UserRoles('Operator', 'Admin')
+  @UserOrAiopsRoles('Operator', 'Admin')
   @ApiOkResponse({ type: SslTargetDto })
   @ApiOperation({ summary: 'Probe SSL target immediately' })
   probe(@Param('id') id: string) {

@@ -3,7 +3,11 @@ import { APP_GUARD } from '@nestjs/core';
 import type { ManagementConfig } from '../../../config/app.config.js';
 import { PrismaService } from '../../prisma/prisma.service.js';
 import { AuthController } from './controllers/auth.controller.js';
-import { AuthenticationGuard, RolesGuard } from './guards/auth.guard.js';
+import {
+  AIOPS_INTERNAL_TOKEN,
+  AuthenticationGuard,
+  RolesGuard,
+} from './guards/auth.guard.js';
 import { NonceRepository } from './repositories/nonce.repository.js';
 import { AssertionVerifier } from './services/assertion.service.js';
 import { NonceService } from './services/nonce.service.js';
@@ -25,6 +29,10 @@ export class AuthModule {
           inject: [PrismaService, NonceRepository],
           useFactory: (prisma: PrismaService, repo: NonceRepository) =>
             new NonceService(prisma, repo, config.MANAGEMENT_NONCE_MAX_ENTRIES),
+        },
+        {
+          provide: AIOPS_INTERNAL_TOKEN,
+          useValue: config.internalAiopsToken,
         },
         { provide: APP_GUARD, useClass: AuthenticationGuard },
         { provide: APP_GUARD, useClass: RolesGuard },

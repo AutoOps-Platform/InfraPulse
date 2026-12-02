@@ -57,6 +57,9 @@ const INVENTORY_DELTA_KEYS = new Set([
   'port',
   'group_name',
   'enabled',
+  'approval_status',
+  'decided_by',
+  'alert_status',
 ]);
 
 const ALLOWED_RESOURCE_TYPES = [
@@ -68,6 +71,7 @@ const ALLOWED_RESOURCE_TYPES = [
   'group',
   'onboarding',
   'ssl_target',
+  'aiops_incident',
 ] as const;
 
 const ALLOWED_OPERATIONS = [
