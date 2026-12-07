@@ -1,0 +1,17 @@
+[project]
+name = "infrapulse-load-tester"
+version = "0.1.0"
+description = "AWS Container Lambda worker executing distributed k6 and Locust load tests for InfraPulse."
+requires-python = ">=3.11"
+dependencies = [
+  "boto3>=1.35.0",
+]
+
+[dependency-groups]
+dev = [
+  "pytest>=8.3.0",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

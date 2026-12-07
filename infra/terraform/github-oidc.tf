@@ -125,3 +125,37 @@ resource "aws_iam_role_policy" "github_actions_ecr_public" {
     ]
   })
 }
+
+resource "aws_iam_role_policy" "github_actions_ecr_private_load_tester" {
+  count = local.github_oidc_enabled && local.load_tester_enabled ? 1 : 0
+
+  name = "${local.name_prefix}-github-actions-ecr-private-load-tester"
+  role = aws_iam_role.github_actions_ecr[0].id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid      = "EcrPrivateAuthToken"
+        Effect   = "Allow"
+        Action   = "ecr:GetAuthorizationToken"
+        Resource = "*"
+      },
+      {
+        Sid    = "EcrPrivatePushLoadTesterRepo"
+        Effect = "Allow"
+        Action = [
+          "ecr:BatchCheckLayerAvailability",
+          "ecr:BatchGetImage",
+          "ecr:CompleteLayerUpload",
+          "ecr:DescribeImages",
+          "ecr:DescribeRepositories",
+          "ecr:InitiateLayerUpload",
+          "ecr:PutImage",
+          "ecr:UploadLayerPart",
+        ]
+        Resource = aws_ecr_repository.load_tester[0].arn
+      },
+    ]
+  })
+}

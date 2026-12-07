@@ -20,6 +20,7 @@
 
 !services/aiops-server/app/
 !services/aiops-server/runbooks/
+!services/load-tester/app/
 
 !apps/grafana-app/package.json
 !apps/grafana-app/pnpm-lock.yaml

@@ -431,3 +431,33 @@ model AiopsIncident {
   @@index([approval_status, created_at], map: "aiops_incidents_approval_created_idx")
   @@map("aiops_incidents")
 }
+
+model LoadTestRun {
+  id                  String    @id @db.Uuid
+  name                String    @db.VarChar(128)
+  engine              String    @db.VarChar(16)
+  target_url          String    @db.VarChar(512)
+  target_server_id    String?   @db.Uuid
+  target_server_name  String?   @db.VarChar(128)
+  status              String    @default("RUNNING") @db.VarChar(16)
+  concurrency         Int
+  duration_seconds    Int
+  ramp_up_seconds     Int       @default(0)
+  worker_count        Int       @default(1)
+  script_s3_key       String?   @db.VarChar(512)
+  custom_script       Boolean   @default(false)
+  result_summary      Json?     @db.JsonB
+  worker_results      Json      @default("[]") @db.JsonB
+  error_message       String?   @db.VarChar(1000)
+  created_by          String    @db.VarChar(128)
+  cancel_requested_at DateTime? @db.Timestamptz(6)
+  started_at          DateTime  @default(now()) @db.Timestamptz(6)
+  finished_at         DateTime? @db.Timestamptz(6)
+  created_at          DateTime  @default(now()) @db.Timestamptz(6)
+  updated_at          DateTime  @default(now()) @db.Timestamptz(6)
+
+  @@index([created_at, id], map: "load_test_runs_created_id_idx")
+  @@index([status, updated_at], map: "load_test_runs_status_updated_idx")
+  @@index([target_server_id, status], map: "load_test_runs_server_status_idx")
+  @@map("load_test_runs")
+}

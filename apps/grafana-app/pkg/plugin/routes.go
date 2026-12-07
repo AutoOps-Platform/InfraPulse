@@ -46,6 +46,11 @@ var managementRoutes = []allowedRoute{
 	route("GET", `/api/v1/aiops/incidents`, "limit", "approval_status", "alert_status", "severity", "domain", "search"),
 	route("GET", `/api/v1/aiops/incidents/`+uuidSegment),
 	route("POST", `/api/v1/aiops/incidents/`+uuidSegment+`/decision`),
+	route("GET", `/api/v1/load-tests/runs`, "limit", "status", "engine", "server_id"),
+	route("POST", `/api/v1/load-tests/runs`),
+	route("GET", `/api/v1/load-tests/runs/`+uuidSegment),
+	route("POST", `/api/v1/load-tests/runs/`+uuidSegment+`/cancel`),
+	route("DELETE", `/api/v1/load-tests/runs/`+uuidSegment),
 }
 
 func managementTarget(method, rawURL, resourcePath string) (string, error) {

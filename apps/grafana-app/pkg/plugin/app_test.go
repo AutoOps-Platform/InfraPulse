@@ -107,6 +107,21 @@ func TestManagementRouteAllowlistAndQueryBinding(t *testing.T) {
 	if got, err := managementTarget("POST", decisionRoute, decisionRoute); err != nil || got != "/"+decisionRoute {
 		t.Error("aiops incidents decision route was rejected")
 	}
+	loadTestsList := "api/v1/load-tests/runs?limit=50&engine=k6"
+	if got, err := managementTarget("GET", loadTestsList, "api/v1/load-tests/runs"); err != nil || got != "/"+loadTestsList {
+		t.Error("load-tests runs list route was rejected")
+	}
+	if got, err := managementTarget("POST", "api/v1/load-tests/runs", "api/v1/load-tests/runs"); err != nil || got != "/api/v1/load-tests/runs" {
+		t.Error("load-tests create route was rejected")
+	}
+	loadTestCancel := "api/v1/load-tests/runs/11111111-1111-4111-8111-111111111111/cancel"
+	if got, err := managementTarget("POST", loadTestCancel, loadTestCancel); err != nil || got != "/"+loadTestCancel {
+		t.Error("load-tests cancel route was rejected")
+	}
+	loadTestDelete := "api/v1/load-tests/runs/11111111-1111-4111-8111-111111111111"
+	if got, err := managementTarget("DELETE", loadTestDelete, loadTestDelete); err != nil || got != "/"+loadTestDelete {
+		t.Error("load-tests delete route was rejected")
+	}
 	cases := [][3]string{
 		{"GET", "https://attacker.invalid/api/v1/me", "api/v1/me"},
 		{"GET", "//attacker.invalid/api/v1/me", "api/v1/me"},

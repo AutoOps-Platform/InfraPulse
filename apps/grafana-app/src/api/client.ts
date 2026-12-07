@@ -14,6 +14,9 @@ import type {
   PatchSslTargetInput,
   AiopsIncident,
   AiopsIncidentListResponse,
+  LoadTestRun,
+  LoadTestRunListResponse,
+  CreateLoadTestInput,
 } from './types';
 import {
   parseOnboardingProgress,
@@ -188,4 +191,14 @@ export const api = {
     request<AiopsIncident>(`api/v1/aiops/incidents/${id(incidentId)}`, 'GET', undefined, signal),
   decideAiopsIncident: (incidentId: string, decision: 'approved' | 'rejected') =>
     request<AiopsIncident>(`api/v1/aiops/incidents/${id(incidentId)}/decision`, 'POST', { decision }),
+  loadTestRuns: (filters?: Filters, signal?: AbortSignal) =>
+    request<LoadTestRunListResponse>(`api/v1/load-tests/runs${query(filters)}`, 'GET', undefined, signal),
+  loadTestRun: (runId: string, signal?: AbortSignal) =>
+    request<LoadTestRun>(`api/v1/load-tests/runs/${id(runId)}`, 'GET', undefined, signal),
+  createLoadTestRun: (input: CreateLoadTestInput) =>
+    request<LoadTestRun>('api/v1/load-tests/runs', 'POST', input),
+  cancelLoadTestRun: (runId: string) =>
+    request<LoadTestRun>(`api/v1/load-tests/runs/${id(runId)}/cancel`, 'POST', {}),
+  deleteLoadTestRun: (runId: string) =>
+    request<void>(`api/v1/load-tests/runs/${id(runId)}`, 'DELETE'),
 };

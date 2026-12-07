@@ -35,6 +35,8 @@ export interface AwsConfig {
   readonly cleanupVersion: string | null;
   readonly bootstrapBucket: string | null;
   readonly bootstrapUrlTtlSeconds: number;
+  readonly loadTesterFunctionName: string | null;
+  readonly loadTesterBucket: string | null;
   readonly maxActiveNodes: number;
   readonly maxConcurrentOnboarding: number;
   readonly metricsIntervalSeconds: 60;
@@ -136,6 +138,18 @@ export function validateAwsConfig(env: NodeJS.ProcessEnv): AwsConfig {
     if (value !== 'infrapulse-lab-20261118-bootstrap-491333778094') invalid();
     return value;
   };
+  const readLoadTesterFunctionName = (): string | null => {
+    const value = env.INFRAPULSE_LOAD_TESTER_FUNCTION_NAME;
+    if (value === undefined || value === '') return null;
+    if (!/^infrapulse-lab-20261118-[a-z0-9-]{2,48}$/.test(value)) invalid();
+    return value;
+  };
+  const readLoadTesterBucket = (): string | null => {
+    const value = env.INFRAPULSE_LOAD_TESTER_BUCKET;
+    if (value === undefined || value === '') return null;
+    if (!/^infrapulse-lab-20261118-[a-z0-9-]{2,48}-491333778094$/.test(value)) invalid();
+    return value;
+  };
   const readAmpEndpoint = (): string | null => {
     const value = env.INFRAPULSE_AMP_ENDPOINT;
     if (value === undefined) return null;
@@ -166,6 +180,8 @@ export function validateAwsConfig(env: NodeJS.ProcessEnv): AwsConfig {
     cleanupVersion: readVersion('INFRAPULSE_DECOMMISSION_DOCUMENT_VERSION'),
     bootstrapBucket: readBootstrapBucket(),
     bootstrapUrlTtlSeconds: readCap('INFRAPULSE_BOOTSTRAP_URL_TTL_SECONDS', 1800, 60),
+    loadTesterFunctionName: readLoadTesterFunctionName(),
+    loadTesterBucket: readLoadTesterBucket(),
     maxActiveNodes: readCap('INFRAPULSE_MAX_ACTIVE_NODES', 5),
     maxConcurrentOnboarding: readCap('INFRAPULSE_MAX_CONCURRENT_ONBOARDING', 2),
     metricsIntervalSeconds: 60,

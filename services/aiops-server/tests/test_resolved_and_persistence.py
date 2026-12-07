@@ -303,3 +303,49 @@ async def test_telegram_polling_clears_stale_webhook_and_persists_fallback() -> 
         assert any("Đã lưu quyết định APPROVED vào database" in n for n in sent_notes)
     finally:
         await tg_client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_mcp_get_load_test_context_detects_active_run_for_vm() -> None:
+    def mgmt_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v1/load-tests/runs":
+            return httpx.Response(
+                200,
+                json={
+                    "executorConfigured": True,
+                    "items": [
+                        {
+                            "id": "11111111-1111-4111-8111-111111111111",
+                            "name": "API Stress Test",
+                            "engine": "k6",
+                            "status": "RUNNING",
+                            "targetUrl": "https://api.example.com/health",
+                            "targetServerId": "f3eadc9e-40b0-4c5a-aecb-5bfcecfa3a17",
+                            "targetServerName": "vm",
+                            "concurrency": 50,
+                            "durationSeconds": 60,
+                            "workerCount": 2,
+                            "startedAt": "2026-12-05T16:00:00Z",
+                            "finishedAt": None,
+                            "resultSummary": None,
+                        }
+                    ],
+                },
+            )
+        return httpx.Response(404)
+
+    settings = AIOpsSettings.from_env(
+        MANAGEMENT_API_BASE_URL="http://mgmt.internal:3001",
+        MANAGEMENT_API_TOKEN="internal-token-123",
+    )
+    client = httpx.AsyncClient(transport=httpx.MockTransport(mgmt_handler))
+    try:
+        tools = MCPToolRegistry(settings=settings, http_client=client)
+        res = await tools.invoke_tool("get_load_test_context", {"server_id": "vm"})
+        assert res.success is True
+        assert res.degraded is False
+        assert res.source == "management_api_live"
+        assert res.data["active_count"] == 1
+        assert "ACTIVE LOAD TEST DETECTED" in res.formatted_context
+    finally:
+        await client.aclose()

@@ -125,6 +125,132 @@ export interface AiopsIncidentListResponse {
     resolved: number;
   };
 }
+export type LoadTestEngine = 'k6' | 'locust';
+export type LoadTestStatus = 'RUNNING' | 'COMPLETED' | 'FAILED' | 'CANCELLED' | 'TIMED_OUT';
+export interface LoadTestWorkerResult {
+  runId: string;
+  workerIndex: number;
+  engine: LoadTestEngine;
+  status: 'COMPLETED' | 'FAILED' | 'CANCELLED' | 'TIMED_OUT';
+  completeness: 'complete' | 'partial';
+  startedAt: string | null;
+  finishedAt: string | null;
+  durationMs: number | null;
+  errorMessage: string | null;
+  load: {
+    requestedConcurrency: number;
+    achievedConcurrency: number | null;
+    iterations: number | null;
+  };
+  traffic: {
+    requestCount: number | null;
+    throughputRps: number | null;
+  };
+  successFailure: {
+    successfulRequests: number | null;
+    failedRequests: number | null;
+    successRate: number | null;
+    errorRate: number | null;
+  };
+  latency: {
+    averageMs: number | null;
+    p50Ms: number | null;
+    p90Ms: number | null;
+    p95Ms: number | null;
+    p99Ms: number | null;
+    maxMs: number | null;
+  };
+  http: {
+    statusDistribution: Record<string, number> | null;
+    http2xx: number | null;
+    http3xx: number | null;
+    http4xx: number | null;
+    http5xx: number | null;
+  };
+  checks: {
+    passed: number | null;
+    failed: number | null;
+    passRate: number | null;
+  };
+}
+export interface MergedLoadTestSummary {
+  completeness: 'complete' | 'partial';
+  workersReported: number;
+  workerCount: number;
+  requestedConcurrency: number;
+  achievedConcurrency: number | null;
+  requestCount: number | null;
+  throughputRps: number | null;
+  successfulRequests: number | null;
+  failedRequests: number | null;
+  successRate: number | null;
+  errorRate: number | null;
+  latency: {
+    averageMs: number | null;
+    p50Ms: number | null;
+    p90Ms: number | null;
+    p95Ms: number | null;
+    p99Ms: number | null;
+    maxMs: number | null;
+  };
+  http: {
+    statusDistribution: Record<string, number> | null;
+    http2xx: number | null;
+    http3xx: number | null;
+    http4xx: number | null;
+    http5xx: number | null;
+  };
+  checks: {
+    passed: number | null;
+    failed: number | null;
+    passRate: number | null;
+  };
+}
+export interface LoadTestRun {
+  id: string;
+  name: string;
+  engine: LoadTestEngine;
+  targetUrl: string;
+  targetServerId: string | null;
+  targetServerName: string | null;
+  status: LoadTestStatus;
+  concurrency: number;
+  durationSeconds: number;
+  rampUpSeconds: number;
+  workerCount: number;
+  customScript: boolean;
+  resultSummary: MergedLoadTestSummary | null;
+  workerResults: LoadTestWorkerResult[];
+  errorMessage: string | null;
+  createdBy: string;
+  cancelRequestedAt: string | null;
+  startedAt: string;
+  finishedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+export interface LoadTestRunListResponse {
+  items: LoadTestRun[];
+  executorConfigured: boolean;
+  summary: {
+    total: number;
+    running: number;
+    completed: number;
+    failed: number;
+    cancelled: number;
+  };
+}
+export interface CreateLoadTestInput {
+  name: string;
+  engine: LoadTestEngine;
+  targetUrl: string;
+  targetServerId?: string | null;
+  concurrency: number;
+  durationSeconds: number;
+  rampUpSeconds?: number;
+  workerCount?: number;
+  script?: string;
+}
 export type Filters = Record<string, string | number | undefined>;
 
 // Closed B1 public contract, mirrored from onboarding.types.ts (not provider errors).

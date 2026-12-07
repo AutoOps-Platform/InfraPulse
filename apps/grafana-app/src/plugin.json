@@ -41,6 +41,14 @@
       "addToNav": true,
       "defaultNav": false,
       "role": "Viewer"
+    },
+    {
+      "type": "page",
+      "name": "Load Testing",
+      "path": "/a/infrapulse-infrapulse-app/load-tests",
+      "addToNav": true,
+      "defaultNav": false,
+      "role": "Viewer"
     }
   ]
 }

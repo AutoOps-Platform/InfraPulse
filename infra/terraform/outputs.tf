@@ -106,6 +106,21 @@ output "bootstrap_bucket_name" {
   value       = aws_s3_bucket.bootstrap.id
 }
 
+output "load_tester_ecr_repository_url" {
+  description = "Private ECR repository URL for the Container Lambda load-tester image (k6 + Locust); null when disabled."
+  value       = try(aws_ecr_repository.load_tester[0].repository_url, null)
+}
+
+output "load_tester_bucket_name" {
+  description = "Private ephemeral S3 bucket for load-test scripts, cancel markers, and normalized worker results; null when disabled."
+  value       = try(aws_s3_bucket.load_tests[0].id, null)
+}
+
+output "load_tester_function_name" {
+  description = "AWS Container Lambda function name for InfraPulse serverless load testing; null until enabled with image_digest."
+  value       = try(aws_lambda_function.load_tester[0].function_name, null)
+}
+
 output "amp_workspace_id" {
   description = "Amazon Managed Service for Prometheus workspace ID for host metrics."
   value       = local.amp_workspace_id

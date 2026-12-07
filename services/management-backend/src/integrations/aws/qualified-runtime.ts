@@ -12,6 +12,10 @@ import { validateAwsConfig, type AwsConfig } from '../../config/app.config.js';
 import type { AwsContractBinding, AwsPort, MetricSpec } from './aws.port.js';
 import type { AmpRemoteWriteFn } from './amp-remote-write.js';
 import { AwsSdkAdapter, createAmpRemoteWriter } from './aws-sdk.adapter.js';
+import {
+  createLoadTestExecutor,
+  type LoadTestExecutorPort,
+} from './load-test-lambda.adapter.js';
 import { loadAgentRelease, type AgentRelease } from './release-config.js';
 
 export interface MetricPresentation {
@@ -35,6 +39,7 @@ export interface QualifiedRuntime extends QualifiedMetricContract {
   readonly assets: BootstrapAssetsPort;
   readonly aws: AwsPort;
   readonly ampRemoteWrite?: AmpRemoteWriteFn;
+  readonly loadTestExecutor?: LoadTestExecutorPort;
   readonly command: CommandFactory;
   readonly presetMatches: PresetMatcher;
   readonly accountClaim: 'CallerConfigNoAccountAttestationClaim';
@@ -204,6 +209,7 @@ export async function createQualifiedRuntime(env: NodeJS.ProcessEnv): Promise<Qu
       },
       aws: new AwsSdkAdapter(config, undefined, undefined, release, credentials),
       ampRemoteWrite: createAmpRemoteWriter(config, credentials),
+      loadTestExecutor: createLoadTestExecutor(config, credentials),
       accountClaim: 'CallerConfigNoAccountAttestationClaim' as const,
     });
   } catch {

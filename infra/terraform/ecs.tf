@@ -44,6 +44,9 @@ locals {
       for name, value in local.ecs_management_versions : name => value if value != null
       }, local.aiops_enabled ? {
       MANAGEMENT_INTERNAL_AIOPS_TOKEN_FILE = "/run/secrets/aiops-internal-token"
+      } : {}, local.load_tester_lambda_enabled ? {
+      INFRAPULSE_LOAD_TESTER_FUNCTION_NAME = local.load_tester_function_name
+      INFRAPULSE_LOAD_TESTER_BUCKET        = aws_s3_bucket.load_tests[0].id
     } : {})
     grafana = {
       AWS_REGION                                = var.aws_region

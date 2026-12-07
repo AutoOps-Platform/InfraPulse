@@ -60,6 +60,11 @@ const INVENTORY_DELTA_KEYS = new Set([
   'approval_status',
   'decided_by',
   'alert_status',
+  'engine',
+  'target_url',
+  'concurrency',
+  'duration_seconds',
+  'worker_count',
 ]);
 
 const ALLOWED_RESOURCE_TYPES = [
@@ -72,6 +77,7 @@ const ALLOWED_RESOURCE_TYPES = [
   'onboarding',
   'ssl_target',
   'aiops_incident',
+  'load_test_run',
 ] as const;
 
 const ALLOWED_OPERATIONS = [

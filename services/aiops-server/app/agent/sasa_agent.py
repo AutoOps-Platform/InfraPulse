@@ -341,6 +341,17 @@ class SaSaAgent:
                 mcp_tool_summaries.append(ctx_res.formatted_context)
             executed_tools.append("get_server_context")
 
+        # 2b. Correlate VM/container alerts with active or recent InfraPulse load tests
+        if (
+            alert.domain in ("vm", "container")
+            and hasattr(self.mcp_tools, "get_load_test_context")
+            and getattr(self.mcp_tools, "management_api_base_url", "")
+        ):
+            lt_res = await self.mcp_tools.get_load_test_context(server_id=alert.server_id)
+            if lt_res.success and not lt_res.degraded and lt_res.formatted_context:
+                mcp_tool_summaries.append(lt_res.formatted_context)
+                executed_tools.append("get_load_test_context")
+
         # 3. Multi-stage RAG runbook search
         rag_query = " ".join(
             filter(

@@ -42,7 +42,12 @@ export async function createManagementApp(
       : undefined;
 
     app = await NestFactory.create(
-      AppModule.register(config, onboarding, qualified?.ampRemoteWrite),
+      AppModule.register(
+        config,
+        onboarding,
+        qualified?.ampRemoteWrite,
+        qualified?.loadTestExecutor,
+      ),
       {
         bodyParser: false,
         logger: false,

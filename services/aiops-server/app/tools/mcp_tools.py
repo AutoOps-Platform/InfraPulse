@@ -126,6 +126,10 @@ SSL_TEMPLATES: tuple[str, ...] = (
 )
 
 _HOST_PORT_RE = re.compile(r"^[^/\s\\]+:\d{1,5}$")
+_UUID_RE = re.compile(
+    r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+    re.IGNORECASE,
+)
 
 
 def _escape_promql_label_value(value: str) -> str:
@@ -392,6 +396,21 @@ class MCPToolRegistry:
                         "annotation_summary": {"type": "string"},
                     },
                     "required": ["server_id"],
+                },
+            ),
+            MCPToolDefinition(
+                name="get_load_test_context",
+                description=(
+                    "Retrieve active and recent serverless load tests (k6/Locust) from "
+                    "management-backend to correlate CPU/RAM/latency spikes with synthetic traffic."
+                ),
+                read_only=True,
+                input_schema={
+                    "type": "object",
+                    "properties": {
+                        "server_id": {"type": "string"},
+                        "limit": {"type": "integer", "minimum": 1, "maximum": 25},
+                    },
                 },
             ),
         ]
@@ -1152,6 +1171,162 @@ class MCPToolRegistry:
             formatted_context=isolated_log,
         )
 
+    async def get_load_test_context(
+        self,
+        *,
+        server_id: str | None = None,
+        limit: int = 10,
+    ) -> MCPToolCallResult:
+        """Retrieve active and recent load-test runs from management-backend."""
+        clean_server = (
+            InputSanitizer.inspect_text(server_id, field_name="server_id")
+            if server_id
+            else None
+        )
+        bounded_limit = max(1, min(25, int(limit)))
+
+        if not self.management_api_base_url:
+            return MCPToolCallResult(
+                tool_name="get_load_test_context",
+                success=True,
+                degraded=True,
+                error=None,
+                source="management_api_unconfigured",
+                data={"server_id": clean_server, "active_runs": [], "recent_runs": []},
+                formatted_context=(
+                    "Load test context unavailable (MANAGEMENT_API_BASE_URL is not configured)."
+                ),
+            )
+
+        params: dict[str, str] = {"limit": str(bounded_limit)}
+        if clean_server and _UUID_RE.match(clean_server):
+            params["server_id"] = clean_server
+
+        url = f"{self.management_api_base_url}/api/v1/load-tests/runs"
+        owns_client = self._client is None
+        client = self._client or httpx.AsyncClient(timeout=self.management_api_timeout_seconds)
+        try:
+            resp = await client.get(url, params=params, headers=self._management_headers())
+        except httpx.HTTPError as exc:
+            return MCPToolCallResult(
+                tool_name="get_load_test_context",
+                success=False,
+                degraded=True,
+                error=f"Management API transport error: {exc}",
+                source="management_api_error",
+                data={"server_id": clean_server},
+                formatted_context=f"Load test context query failed: {exc}",
+            )
+        finally:
+            if owns_client:
+                await client.aclose()
+
+        if resp.status_code != 200:
+            return MCPToolCallResult(
+                tool_name="get_load_test_context",
+                success=False,
+                degraded=True,
+                error=f"Management API HTTP {resp.status_code}",
+                source="management_api_error",
+                data={"server_id": clean_server, "status_code": resp.status_code},
+                formatted_context=(
+                    f"Management API `get_load_test_context` returned HTTP {resp.status_code}."
+                ),
+            )
+
+        try:
+            payload = resp.json()
+        except ValueError as exc:
+            return MCPToolCallResult(
+                tool_name="get_load_test_context",
+                success=False,
+                degraded=True,
+                error=f"Invalid JSON from Management API: {exc}",
+                source="management_api_error",
+                data={"server_id": clean_server},
+                formatted_context="Management API returned invalid JSON for load test runs.",
+            )
+
+        raw_items = (
+            [item for item in payload.get("items", []) if isinstance(item, dict)]
+            if isinstance(payload, dict)
+            else []
+        )
+
+        # If server_id was a hostname/label rather than UUID, match against targetServerName or targetUrl
+        if clean_server and not _UUID_RE.match(clean_server) and clean_server != "unknown-server":
+            needle = clean_server.lower()
+            matched = [
+                item
+                for item in raw_items
+                if str(item.get("targetServerName") or "").lower() == needle
+                or str(item.get("targetServerId") or "").lower() == needle
+                or needle in str(item.get("targetUrl") or "").lower()
+            ]
+            relevant = matched
+        else:
+            relevant = raw_items
+
+        def _compact_run(item: dict[str, Any]) -> dict[str, Any]:
+            summary = item.get("resultSummary") if isinstance(item.get("resultSummary"), dict) else {}
+            latency = summary.get("latency") if isinstance(summary.get("latency"), dict) else {}
+            return {
+                "id": item.get("id"),
+                "name": item.get("name"),
+                "engine": item.get("engine"),
+                "status": item.get("status"),
+                "target_url": item.get("targetUrl"),
+                "target_server_id": item.get("targetServerId"),
+                "target_server_name": item.get("targetServerName"),
+                "concurrency": item.get("concurrency"),
+                "duration_seconds": item.get("durationSeconds"),
+                "worker_count": item.get("workerCount"),
+                "started_at": item.get("startedAt"),
+                "finished_at": item.get("finishedAt"),
+                "throughput_rps": summary.get("throughputRps"),
+                "p95_ms": latency.get("p95Ms"),
+                "error_rate": summary.get("errorRate"),
+            }
+
+        active_runs = [_compact_run(r) for r in relevant if r.get("status") == "RUNNING"]
+        recent_runs = [_compact_run(r) for r in relevant if r.get("status") != "RUNNING"][:3]
+
+        if active_runs:
+            first = active_runs[0]
+            formatted = (
+                f"ACTIVE LOAD TEST DETECTED ({len(active_runs)} running): "
+                f"`{first['name']}` ({first['engine']}, {first['concurrency']} VUs, "
+                f"{first['duration_seconds']}s, target={first['target_url']}). "
+                "Elevated CPU/memory/latency may be caused by this scheduled synthetic load test."
+            )
+        elif recent_runs:
+            first = recent_runs[0]
+            formatted = (
+                f"No active load test right now; most recent run on target: "
+                f"`{first['name']}` ({first['engine']}, status={first['status']}, "
+                f"rps={first['throughput_rps']}, p95_ms={first['p95_ms']}, "
+                f"finished_at={first['finished_at']})."
+            )
+        else:
+            formatted = (
+                f"No active or recent InfraPulse load tests found for server `{clean_server or 'any'}`."
+            )
+
+        return MCPToolCallResult(
+            tool_name="get_load_test_context",
+            success=True,
+            degraded=False,
+            error=None,
+            source="management_api_live",
+            data={
+                "server_id": clean_server,
+                "active_count": len(active_runs),
+                "active_runs": active_runs,
+                "recent_runs": recent_runs,
+            },
+            formatted_context=formatted,
+        )
+
     async def invoke_tool(self, tool_name: str, arguments: dict[str, Any]) -> MCPToolCallResult:
         """Dispatch an MCP tool call by name with strict argument validation."""
         if tool_name == "query_prometheus":
@@ -1194,5 +1369,10 @@ class MCPToolRegistry:
                 service=str(arguments.get("service") or "system"),
                 limit=int(arguments.get("limit") or 20),
                 annotation_summary=str(arguments.get("annotation_summary") or ""),
+            )
+        if tool_name == "get_load_test_context":
+            return await self.get_load_test_context(
+                server_id=arguments.get("server_id"),
+                limit=int(arguments.get("limit") or 10),
             )
         raise ValueError(f"Unknown or unapproved MCP tool: '{tool_name}'.")

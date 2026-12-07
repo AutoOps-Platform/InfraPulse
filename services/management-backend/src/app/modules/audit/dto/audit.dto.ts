@@ -87,7 +87,8 @@ export interface AuditEvent {
       | 'group'
       | 'onboarding'
       | 'ssl_target'
-      | 'aiops_incident';
+      | 'aiops_incident'
+      | 'load_test_run';
     readonly id: string;
   };
   readonly outcome: 'success' | 'failed' | 'denied';
