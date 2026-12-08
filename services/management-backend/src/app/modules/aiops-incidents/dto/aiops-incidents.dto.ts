@@ -1,6 +1,9 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { Type } from 'class-transformer';
 import {
+  ArrayMaxSize,
   IsArray,
+  IsBoolean,
   IsIn,
   IsInt,
   IsNumber,
@@ -9,6 +12,7 @@ import {
   Length,
   Max,
   Min,
+  ValidateNested,
 } from 'class-validator';
 import type { AiopsIncident } from '../../../../generated/prisma/client.js';
 
@@ -174,6 +178,56 @@ export class ResolveAiopsIncidentDto {
   @IsString()
   @Length(1, 128)
   fingerprint!: string;
+}
+
+export const AIOPS_CHAT_ROLES = ['user', 'assistant'] as const;
+export const AIOPS_CHAT_LANGUAGES = ['auto', 'vi', 'en'] as const;
+
+export class AiopsChatTurnDto {
+  @ApiProperty({ enum: AIOPS_CHAT_ROLES })
+  @IsString()
+  @IsIn(AIOPS_CHAT_ROLES)
+  role!: 'user' | 'assistant';
+
+  @ApiProperty({ minLength: 1, maxLength: 4000 })
+  @IsString()
+  @Length(1, 4000)
+  content!: string;
+}
+
+export class AiopsChatRequestDto {
+  @ApiProperty({ minLength: 1, maxLength: 2000 })
+  @IsString()
+  @Length(1, 2000)
+  message!: string;
+
+  @ApiPropertyOptional({ type: [AiopsChatTurnDto], maxItems: 10 })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(10)
+  @ValidateNested({ each: true })
+  @Type(() => AiopsChatTurnDto)
+  history?: AiopsChatTurnDto[];
+
+  @ApiPropertyOptional({ enum: AIOPS_CHAT_LANGUAGES, default: 'auto' })
+  @IsOptional()
+  @IsString()
+  @IsIn(AIOPS_CHAT_LANGUAGES)
+  language?: 'auto' | 'vi' | 'en';
+}
+
+export class AiopsPredictiveScanRequestDto {
+  @ApiPropertyOptional({ minimum: 1, maximum: 168, default: 24 })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(168)
+  lookback_hours?: number;
+
+  @ApiPropertyOptional({ default: false })
+  @IsOptional()
+  @IsBoolean()
+  notify_telegram?: boolean;
 }
 
 export class AiopsIncidentDto {

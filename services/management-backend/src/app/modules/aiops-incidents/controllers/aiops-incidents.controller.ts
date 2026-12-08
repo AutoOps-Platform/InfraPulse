@@ -24,7 +24,9 @@ import {
   type UserPrincipal,
 } from '../../auth/guards/auth.guard.js';
 import {
+  AiopsChatRequestDto,
   AiopsIncidentDto,
+  AiopsPredictiveScanRequestDto,
   RecordAiopsIncidentDto,
   RecordApprovalDecisionDto,
   ResolveAiopsIncidentDto,
@@ -38,11 +40,11 @@ type AuditRequest = { managementRequestId: string };
 @ApiResponse({ status: 401, description: 'Invalid assertion or internal token' })
 @ApiResponse({ status: 403, description: 'Role not allowed' })
 @ApiResponse({ status: 503, description: 'Dependency/audit unavailable' })
-@Controller('api/v1/aiops/incidents')
+@Controller('api/v1/aiops')
 export class AiopsIncidentsController {
   constructor(private readonly service: AiopsIncidentsService) {}
 
-  @Get()
+  @Get('incidents')
   @UserRoles('Viewer', 'Operator', 'Admin')
   @ApiOkResponse({ description: 'List AIOps incident history and approval status.' })
   @ApiOperation({ summary: 'List AIOps incidents' })
@@ -50,7 +52,7 @@ export class AiopsIncidentsController {
     return this.service.list(query);
   }
 
-  @Post()
+  @Post('incidents')
   @AiopsServiceOnly()
   @ApiCreatedResponse({ type: AiopsIncidentDto })
   @ApiOperation({ summary: 'Record an AIOps incident analyzed by SaSa AI' })
@@ -58,7 +60,7 @@ export class AiopsIncidentsController {
     return this.service.recordFromAiops(input);
   }
 
-  @Post('resolve')
+  @Post('incidents/resolve')
   @HttpCode(200)
   @AiopsServiceOnly()
   @ApiOkResponse({ description: 'Marks matching active firing incidents as resolved.' })
@@ -67,7 +69,7 @@ export class AiopsIncidentsController {
     return this.service.resolveByFingerprint(input);
   }
 
-  @Patch('by-approval/:approvalId/decision')
+  @Patch('incidents/by-approval/:approvalId/decision')
   @HttpCode(200)
   @AiopsServiceOnly()
   @ApiOkResponse({ type: AiopsIncidentDto })
@@ -79,7 +81,7 @@ export class AiopsIncidentsController {
     return this.service.decideByApprovalId(approvalId, input);
   }
 
-  @Get(':id')
+  @Get('incidents/:id')
   @UserRoles('Viewer', 'Operator', 'Admin')
   @ApiOkResponse({ type: AiopsIncidentDto })
   @ApiOperation({ summary: 'Get AIOps incident detail' })
@@ -87,7 +89,7 @@ export class AiopsIncidentsController {
     return this.service.get(id);
   }
 
-  @Post(':id/decision')
+  @Post('incidents/:id/decision')
   @HttpCode(200)
   @UserRoles('Admin')
   @ApiOkResponse({ type: AiopsIncidentDto })
@@ -99,5 +101,31 @@ export class AiopsIncidentsController {
     @Req() req: AuditRequest,
   ) {
     return this.service.decideById(id, input, actor, req.managementRequestId);
+  }
+
+  @Post('chat')
+  @HttpCode(200)
+  @UserRoles('Viewer', 'Operator', 'Admin')
+  @ApiOkResponse({ description: 'Ask SaSa AI Assistant via AIOps server proxy.' })
+  @ApiOperation({ summary: 'Chat with SaSa AI Assistant' })
+  chat(@Body() input: AiopsChatRequestDto) {
+    return this.service.chat(input);
+  }
+
+  @Post('predictive/scan')
+  @HttpCode(200)
+  @UserRoles('Viewer', 'Operator', 'Admin')
+  @ApiOkResponse({ description: 'Run predictive exhaustion and anomaly scan via AIOps server.' })
+  @ApiOperation({ summary: 'Run fleet predictive scan' })
+  predictiveScan(@Body() input: AiopsPredictiveScanRequestDto) {
+    return this.service.predictiveScan(input);
+  }
+
+  @Get('runbooks')
+  @UserRoles('Viewer', 'Operator', 'Admin')
+  @ApiOkResponse({ description: 'List SaSa AI runbook catalog via AIOps server.' })
+  @ApiOperation({ summary: 'List AIOps runbook catalog' })
+  runbooks() {
+    return this.service.listRunbooks();
   }
 }

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { Injectable } from '@nestjs/common';
+import { Injectable, ServiceUnavailableException } from '@nestjs/common';
+import { resolveAiopsUpstreamConfig } from '../../../../config/app.config.js';
 import type { Prisma } from '../../../../generated/prisma/client.js';
 import { ApiError } from '../../../common/errors.js';
 import { inventoryId } from '../../../common/pagination.js';
@@ -9,15 +10,24 @@ import type { UserPrincipal } from '../../auth/guards/auth.guard.js';
 import {
   AIOPS_ALERT_STATUSES,
   AIOPS_APPROVAL_STATUSES,
+  AIOPS_CHAT_LANGUAGES,
+  AIOPS_CHAT_ROLES,
   AIOPS_DOMAINS,
   AIOPS_SEVERITIES,
   aiopsIncidentDto,
+  type AiopsChatRequestDto,
   type AiopsIncidentDto,
+  type AiopsPredictiveScanRequestDto,
   type RecordAiopsIncidentDto,
   type RecordApprovalDecisionDto,
   type ResolveAiopsIncidentDto,
 } from '../dto/aiops-incidents.dto.js';
 import { AiopsIncidentsRepository } from '../repositories/aiops-incidents.repository.js';
+
+const AIOPS_PROXY_TIMEOUT_MS = 30_000;
+const AIOPS_CHAT_MAX_MESSAGE_LENGTH = 2000;
+const AIOPS_CHAT_MAX_HISTORY_TURNS = 10;
+const AIOPS_CHAT_MAX_TURN_LENGTH = 4000;
 
 export interface AiopsIncidentListResponse {
   items: AiopsIncidentDto[];
@@ -264,5 +274,147 @@ export class AiopsIncidentsService {
       .$transaction((tx) => this.repo.resolveByFingerprint(tx, fp, now))
       .catch(throwDatabaseError);
     return { resolved: result.count };
+  }
+
+  async chat(input: AiopsChatRequestDto): Promise<unknown> {
+    if (!input || typeof input.message !== 'string') {
+      throw new ApiError('invalid_request');
+    }
+    const message = input.message.trim();
+    if (message.length < 1 || message.length > AIOPS_CHAT_MAX_MESSAGE_LENGTH) {
+      throw new ApiError('invalid_request');
+    }
+
+    let history: Array<{ role: 'user' | 'assistant'; content: string }> | undefined;
+    if (input.history !== undefined) {
+      if (!Array.isArray(input.history) || input.history.length > AIOPS_CHAT_MAX_HISTORY_TURNS) {
+        throw new ApiError('invalid_request');
+      }
+      history = input.history.map((turn) => {
+        if (
+          !turn ||
+          typeof turn !== 'object' ||
+          typeof turn.role !== 'string' ||
+          !(AIOPS_CHAT_ROLES as readonly string[]).includes(turn.role) ||
+          typeof turn.content !== 'string'
+        ) {
+          throw new ApiError('invalid_request');
+        }
+        const content = turn.content.trim();
+        if (content.length < 1 || content.length > AIOPS_CHAT_MAX_TURN_LENGTH) {
+          throw new ApiError('invalid_request');
+        }
+        return { role: turn.role, content };
+      });
+    }
+
+    let language: 'auto' | 'vi' | 'en' | undefined;
+    if (input.language !== undefined) {
+      if (
+        typeof input.language !== 'string' ||
+        !(AIOPS_CHAT_LANGUAGES as readonly string[]).includes(input.language)
+      ) {
+        throw new ApiError('invalid_request');
+      }
+      language = input.language;
+    }
+
+    const payload = {
+      message,
+      ...(history ? { history } : {}),
+      ...(language ? { language } : {}),
+    };
+    return this.proxyAiops('/api/v1/assistant/chat', 'POST', payload);
+  }
+
+  async predictiveScan(input: AiopsPredictiveScanRequestDto = {}): Promise<unknown> {
+    if (!input || typeof input !== 'object') {
+      throw new ApiError('invalid_request');
+    }
+    const payload: Record<string, unknown> = {};
+    if (input.lookback_hours !== undefined) {
+      if (
+        typeof input.lookback_hours !== 'number' ||
+        !Number.isInteger(input.lookback_hours) ||
+        input.lookback_hours < 1 ||
+        input.lookback_hours > 168
+      ) {
+        throw new ApiError('invalid_request');
+      }
+      payload.lookback_hours = input.lookback_hours;
+    }
+    if (input.notify_telegram !== undefined) {
+      if (typeof input.notify_telegram !== 'boolean') {
+        throw new ApiError('invalid_request');
+      }
+      payload.notify_telegram = input.notify_telegram;
+    }
+    return this.proxyAiops('/api/v1/predictive/scan', 'POST', payload);
+  }
+
+  async listRunbooks(): Promise<unknown> {
+    return this.proxyAiops('/api/v1/runbooks', 'GET');
+  }
+
+  private async proxyAiops(
+    path: string,
+    method: 'GET' | 'POST',
+    body?: Record<string, unknown>,
+  ): Promise<unknown> {
+    const { aiopsApiBaseUrl, aiopsInternalApiKey } = resolveAiopsUpstreamConfig();
+    if (!aiopsApiBaseUrl) {
+      throw new ServiceUnavailableException(
+        'AIOps assistant upstream is not configured (AIOPS_API_BASE_URL is empty).',
+      );
+    }
+
+    const headers: Record<string, string> = {
+      Accept: 'application/json',
+    };
+    if (method === 'POST') {
+      headers['Content-Type'] = 'application/json';
+    }
+    if (aiopsInternalApiKey) {
+      headers['X-AIOps-API-Key'] = aiopsInternalApiKey;
+      headers.Authorization = `Bearer ${aiopsInternalApiKey}`;
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), AIOPS_PROXY_TIMEOUT_MS);
+    timer.unref();
+
+    let response: Response;
+    try {
+      response = await fetch(`${aiopsApiBaseUrl}${path}`, {
+        method,
+        headers,
+        ...(method === 'POST' ? { body: JSON.stringify(body ?? {}) } : {}),
+        signal: controller.signal,
+        redirect: 'error',
+      });
+    } catch {
+      throw new ServiceUnavailableException(
+        'AIOps assistant upstream request failed or timed out.',
+      );
+    } finally {
+      clearTimeout(timer);
+    }
+
+    if (!response.ok) {
+      if (response.status === 400 || response.status === 422) {
+        throw new ApiError('invalid_request');
+      }
+      throw new ServiceUnavailableException(
+        `AIOps assistant upstream returned HTTP ${response.status}.`,
+      );
+    }
+
+    try {
+      return await response.json();
+    } catch {
+      throw new ServiceUnavailableException(
+        'AIOps assistant upstream returned invalid JSON.',
+      );
+    }
   }
 }
