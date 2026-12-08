@@ -339,6 +339,7 @@ async def assistant_chat(
             payload.message,
             history=[turn.model_dump() for turn in payload.history],
             language=payload.language,
+            reasoning_mode=payload.reasoning_mode,
         )
     except (GuardrailViolationError, ValueError) as exc:
         raise HTTPException(

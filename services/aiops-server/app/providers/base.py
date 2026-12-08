@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from typing import Any
 
 from pydantic import BaseModel, Field
 
@@ -11,11 +12,23 @@ class ProviderError(RuntimeError):
     """Raised when an LLM provider fails configuration, authentication, or inference."""
 
 
+class ToolCallSpec(BaseModel):
+    """Normalized function/tool call requested by an LLM during an agentic loop."""
+
+    id: str
+    name: str
+    arguments: dict[str, Any] = Field(default_factory=dict)
+    raw_arguments: str = "{}"
+
+
 class InferenceRequest(BaseModel):
     """Normalized request payload sent to any LLM provider."""
 
-    system_prompt: str
-    user_prompt: str
+    system_prompt: str = ""
+    user_prompt: str = ""
+    messages: list[dict[str, Any]] | None = None
+    tools: list[dict[str, Any]] | None = None
+    tool_choice: str | dict[str, Any] | None = None
     temperature: float = Field(default=0.1, ge=0.0, le=2.0)
     max_tokens: int = Field(default=1024, ge=1, le=16384)
     response_json: bool = True
@@ -28,7 +41,10 @@ class InferenceResponse(BaseModel):
     provider_name: str
     backend_mode: str
     model_name: str
-    content: str
+    content: str = ""
+    reasoning_content: str | None = None
+    tool_calls: list[ToolCallSpec] = Field(default_factory=list)
+    finish_reason: str | None = None
     prompt_tokens: int = 0
     completion_tokens: int = 0
     latency_ms: float = 0.0
