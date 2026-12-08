@@ -107,6 +107,15 @@ func TestManagementRouteAllowlistAndQueryBinding(t *testing.T) {
 	if got, err := managementTarget("POST", decisionRoute, decisionRoute); err != nil || got != "/"+decisionRoute {
 		t.Error("aiops incidents decision route was rejected")
 	}
+	if got, err := managementTarget("POST", "api/v1/aiops/chat", "api/v1/aiops/chat"); err != nil || got != "/api/v1/aiops/chat" {
+		t.Error("aiops chat route was rejected")
+	}
+	if got, err := managementTarget("POST", "api/v1/aiops/predictive/scan", "api/v1/aiops/predictive/scan"); err != nil || got != "/api/v1/aiops/predictive/scan" {
+		t.Error("aiops predictive scan route was rejected")
+	}
+	if got, err := managementTarget("GET", "api/v1/aiops/runbooks", "api/v1/aiops/runbooks"); err != nil || got != "/api/v1/aiops/runbooks" {
+		t.Error("aiops runbooks route was rejected")
+	}
 	cases := [][3]string{
 		{"GET", "https://attacker.invalid/api/v1/me", "api/v1/me"},
 		{"GET", "//attacker.invalid/api/v1/me", "api/v1/me"},
@@ -118,6 +127,12 @@ func TestManagementRouteAllowlistAndQueryBinding(t *testing.T) {
 		{"POST", "api/v1/monitoring-profiles", "api/v1/monitoring-profiles"},
 		{"GET", "api/v1/me", "api/v1/servers"},
 		{"GET", "api/v1/%6de", "api/v1/me"},
+		{"GET", "api/v1/aiops/chat", "api/v1/aiops/chat"},
+		{"GET", "api/v1/aiops/predictive/scan", "api/v1/aiops/predictive/scan"},
+		{"POST", "api/v1/aiops/runbooks", "api/v1/aiops/runbooks"},
+		{"DELETE", "api/v1/aiops/runbooks", "api/v1/aiops/runbooks"},
+		{"POST", "api/v1/aiops/chat?unexpected=1", "api/v1/aiops/chat"},
+		{"POST", "api/v1/assistant/chat", "api/v1/assistant/chat"},
 	}
 	for _, item := range cases {
 		if _, err := managementTarget(item[0], item[1], item[2]); err == nil {

@@ -125,6 +125,84 @@ export interface AiopsIncidentListResponse {
     resolved: number;
   };
 }
+export interface AIOpsChatTurn {
+  role: 'user' | 'assistant';
+  content: string;
+}
+export interface AIOpsChatRequest {
+  message: string;
+  history?: AIOpsChatTurn[];
+  language?: 'auto' | 'vi' | 'en';
+}
+export interface AIOpsDataPoint {
+  label: string;
+  value: number | string;
+  unit?: string;
+}
+export interface AIOpsRunbookCitation {
+  chunk_id: string;
+  title: string;
+  source: string;
+  action_id?: string | null;
+}
+export interface PredictiveWarning {
+  server_id: string;
+  domain: string;
+  metric: string;
+  forecast_type: 'exhaustion' | 'spike' | string;
+  severity: 'low' | 'medium' | 'critical' | string;
+  current_value: number;
+  threshold: number;
+  slope_per_hour?: number | null;
+  eta_hours?: number | null;
+  z_score?: number | null;
+  baseline_mean?: number | null;
+  recommended_action_id?: string | null;
+  message: string;
+}
+export interface AIOpsChatResponse {
+  answer: string;
+  detected_intent: string;
+  window?: string;
+  promql_executed: string[];
+  data_points: AIOpsDataPoint[];
+  runbook_citations: AIOpsRunbookCitation[];
+  predictive_warnings: PredictiveWarning[];
+  suggested_followups: string[];
+  provider: string;
+  model: string;
+  degraded: boolean;
+  latency_ms: number;
+}
+export interface PredictiveScanRequest {
+  lookback_hours?: number;
+  notify_telegram?: boolean;
+}
+export interface PredictiveScanResponse {
+  scanned_at: string;
+  lookback_hours: number;
+  scanned_hosts: number;
+  warnings: PredictiveWarning[];
+  early_alerts_sent: number;
+  degraded: boolean;
+  summary: string;
+}
+export interface RunbookCatalogItem {
+  chunk_id: string;
+  title: string;
+  source: string;
+  domain: string;
+  os_type: string;
+  action_id?: string | null;
+  prechecks: string[];
+  postchecks: string[];
+  rollback?: string;
+  summary: string;
+}
+export interface RunbookCatalogResponse {
+  total: number;
+  runbooks: RunbookCatalogItem[];
+}
 export type Filters = Record<string, string | number | undefined>;
 
 // Closed B1 public contract, mirrored from onboarding.types.ts (not provider errors).
