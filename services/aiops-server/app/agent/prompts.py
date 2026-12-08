@@ -9,6 +9,7 @@ Defines:
 from __future__ import annotations
 
 import json
+from typing import Any
 
 from app.guardrails.sanitizer import InputSanitizer
 from app.schemas.alert import AlertItem
@@ -75,9 +76,10 @@ def build_rca_user_prompt(
     *,
     grounded_runbook_context: str = "",
     mcp_tool_summaries: list[str] | None = None,
+    correlation_group: dict[str, Any] | None = None,
 ) -> str:
     """Build an isolated user prompt containing alert telemetry, MCP tool results, and RAG runbooks."""
-    telemetry_dict = {
+    telemetry_dict: dict[str, Any] = {
         "domain": alert.domain,
         "target_id": alert.target_id,
         "server_id": alert.server_id,
@@ -97,10 +99,18 @@ def build_rca_user_prompt(
         },
         "mcp_diagnostics": mcp_tool_summaries or [],
     }
+    if correlation_group:
+        telemetry_dict["smart_alert_correlation"] = correlation_group
     raw_json = json.dumps(telemetry_dict, indent=2, sort_keys=True)
     isolated_block = InputSanitizer.wrap_untrusted_telemetry(raw_json)
+    intro = "Analyze the following infrastructure alert telemetry and produce the structured JSON RCA report."
+    if correlation_group:
+        intro += (
+            " A Smart Alert Correlation cascade was detected on this host: synthesize ONE unified "
+            "root-cause RCA explaining how the root alert triggered the suppressed downstream symptoms."
+        )
     parts = [
-        "Analyze the following infrastructure alert telemetry and produce the structured JSON RCA report.",
+        intro,
         isolated_block,
     ]
     if grounded_runbook_context:

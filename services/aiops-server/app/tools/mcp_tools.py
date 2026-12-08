@@ -125,6 +125,79 @@ SSL_TEMPLATES: tuple[str, ...] = (
     "ssl_read_errors",
 )
 
+ALLOWED_FLEET_WINDOWS: frozenset[str] = frozenset({"1h", "6h", "24h", "7d", "30d"})
+
+# Fleet-wide Top-K read-only PromQL analytics templates (strictly validated `window` & `top_k`)
+PROMQL_FLEET_TEMPLATES: dict[str, str] = {
+    "top_ram_vms": (
+        "topk({top_k}, avg_over_time((max by (server_id) ((1 - node_memory_MemAvailable_bytes "
+        "/ node_memory_MemTotal_bytes) * 100))[{window}:5m]) "
+        "or avg_over_time((max by (server_id) ((1 - windows_memory_available_bytes "
+        "/ windows_cs_physical_memory_bytes) * 100))[{window}:5m]))"
+    ),
+    "top_cpu_vms": (
+        'topk({top_k}, avg_over_time((100 - avg by (server_id) (rate(node_cpu_seconds_total{{mode="idle"}}[5m])) * 100)[{window}:5m]) '
+        'or avg_over_time((100 - avg by (server_id) (rate(windows_cpu_time_total{{mode="idle"}}[5m])) * 100)[{window}:5m]))'
+    ),
+    "top_disk_vms": (
+        'topk({top_k}, max_over_time((max by (server_id) ((1 - node_filesystem_avail_bytes{{fstype!="rootfs"}} '
+        '/ node_filesystem_size_bytes{{fstype!="rootfs"}}) * 100))[{window}:5m]) '
+        "or max_over_time((max by (server_id) ((1 - windows_logical_disk_free_bytes "
+        "/ windows_logical_disk_size_bytes) * 100))[{window}:5m]))"
+    ),
+    "top_container_restarts": (
+        "topk({top_k}, sum by (server_id, container) (increase(infrapulse_container_restarts_total[{window}])))"
+    ),
+    "top_container_oom": (
+        "topk({top_k}, max by (server_id, container) (max_over_time(infrapulse_container_oom_killed[{window}])))"
+    ),
+    "expiring_ssl_certs": (
+        "bottomk({top_k}, (x509_cert_not_after - time()) / 86400)"
+    ),
+}
+
+ALLOWLISTED_FLEET_TEMPLATES: frozenset[str] = frozenset(PROMQL_FLEET_TEMPLATES.keys())
+
+_FLEET_UNITS: dict[str, str] = {
+    "top_ram_vms": "%",
+    "top_cpu_vms": "%",
+    "top_disk_vms": "%",
+    "top_container_restarts": "restarts",
+    "top_container_oom": "oom",
+    "expiring_ssl_certs": "days",
+}
+
+
+def render_fleet_promql_template(
+    query_type: str,
+    *,
+    window: str = "24h",
+    top_k: int = 5,
+) -> str:
+    """Render a strictly validated read-only fleet Top-K PromQL analytics query."""
+    clean_type = InputSanitizer.inspect_text(str(query_type or ""), field_name="query_type").lower()
+    if clean_type not in ALLOWLISTED_FLEET_TEMPLATES:
+        raise ValueError(
+            f"Fleet query_type '{clean_type}' is not in ALLOWLISTED_FLEET_TEMPLATES "
+            f"({sorted(ALLOWLISTED_FLEET_TEMPLATES)})."
+        )
+
+    clean_window = InputSanitizer.inspect_text(str(window or ""), field_name="window").lower()
+    if clean_window not in ALLOWED_FLEET_WINDOWS:
+        raise ValueError(
+            f"Fleet window '{clean_window}' is not allowed; expected one of {sorted(ALLOWED_FLEET_WINDOWS)}."
+        )
+
+    if isinstance(top_k, bool) or not isinstance(top_k, int):
+        try:
+            top_k = int(top_k)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("top_k must be an integer between 1 and 20.") from exc
+    if top_k < 1 or top_k > 20:
+        raise ValueError(f"top_k={top_k} out of bounds; must satisfy 1 <= top_k <= 20.")
+
+    return PROMQL_FLEET_TEMPLATES[clean_type].format(window=clean_window, top_k=top_k)
+
 _HOST_PORT_RE = re.compile(r"^[^/\s\\]+:\d{1,5}$")
 
 
@@ -392,6 +465,35 @@ class MCPToolRegistry:
                         "annotation_summary": {"type": "string"},
                     },
                     "required": ["server_id"],
+                },
+            ),
+            MCPToolDefinition(
+                name="query_fleet_analytics",
+                description=(
+                    "Execute a bounded read-only fleet-wide Top-K PromQL analytics query against AMP "
+                    "(top RAM/CPU/Disk VMs, top container restarts/OOM, or soonest-expiring SSL certs)."
+                ),
+                read_only=True,
+                input_schema={
+                    "type": "object",
+                    "properties": {
+                        "query_type": {
+                            "type": "string",
+                            "enum": sorted(ALLOWLISTED_FLEET_TEMPLATES),
+                        },
+                        "window": {
+                            "type": "string",
+                            "enum": sorted(ALLOWED_FLEET_WINDOWS),
+                            "default": "24h",
+                        },
+                        "top_k": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 20,
+                            "default": 5,
+                        },
+                    },
+                    "required": ["query_type"],
                 },
             ),
         ]
@@ -1152,6 +1254,143 @@ class MCPToolRegistry:
             formatted_context=isolated_log,
         )
 
+    @staticmethod
+    def _extract_fleet_items(query_type: str, result_data: dict[str, Any]) -> list[dict[str, Any]]:
+        """Normalize AMP instant vector results into sorted `{label, value, unit}` data points."""
+        series = result_data.get("result") if isinstance(result_data, dict) else []
+        if not isinstance(series, list):
+            return []
+
+        unit = _FLEET_UNITS.get(query_type, "")
+        items: list[dict[str, Any]] = []
+        for entry in series:
+            if not isinstance(entry, dict):
+                continue
+            metric = entry.get("metric")
+            if not isinstance(metric, dict):
+                metric = {}
+            raw_val = entry.get("value")
+            if not isinstance(raw_val, (list, tuple)) or len(raw_val) < 2:
+                continue
+            try:
+                num_val = round(float(raw_val[1]), 2)
+            except (TypeError, ValueError):
+                continue
+
+            server_id = str(metric.get("server_id") or metric.get("instance") or "").strip()
+            container = str(metric.get("container") or metric.get("container_name") or "").strip()
+            endpoint = str(
+                metric.get("endpoint")
+                or metric.get("target_name")
+                or metric.get("subject_CN")
+                or metric.get("filepath")
+                or ""
+            ).strip()
+
+            if query_type == "expiring_ssl_certs":
+                if endpoint and server_id and server_id != "management-ssl-prober" and endpoint.startswith("/"):
+                    label = f"{server_id}:{endpoint}"
+                else:
+                    label = endpoint or server_id or "unknown-ssl"
+            elif container:
+                label = f"{server_id}:{container}" if server_id else container
+            else:
+                label = server_id or endpoint or "unknown"
+
+            items.append(
+                {
+                    "label": label,
+                    "value": num_val,
+                    "unit": unit,
+                    "server_id": server_id or None,
+                    "container": container or None,
+                    "endpoint": endpoint or None,
+                }
+            )
+
+        reverse = query_type != "expiring_ssl_certs"
+        items.sort(key=lambda item: float(item["value"]), reverse=reverse)
+        return items
+
+    async def query_fleet_analytics(
+        self,
+        *,
+        query_type: str,
+        window: str = "24h",
+        top_k: int = 5,
+    ) -> MCPToolCallResult:
+        """Execute a strictly validated read-only fleet Top-K PromQL analytics query against AMP."""
+        promql = render_fleet_promql_template(query_type, window=window, top_k=top_k)
+        clean_type = str(query_type).strip().lower()
+        clean_window = str(window).strip().lower()
+        clean_top_k = int(top_k)
+
+        if not self.amp_client.is_configured:
+            return MCPToolCallResult(
+                tool_name="query_fleet_analytics",
+                success=True,
+                degraded=True,
+                error=None,
+                source="amp_unconfigured_snapshot",
+                data={
+                    "query_type": clean_type,
+                    "window": clean_window,
+                    "top_k": clean_top_k,
+                    "promql": promql,
+                    "items": [],
+                    "unit": _FLEET_UNITS.get(clean_type, ""),
+                    "note": "AMP_ENDPOINT is not configured; returning generated fleet PromQL without live query.",
+                },
+                formatted_context=(
+                    f"MCP `query_fleet_analytics` generated `{clean_type}` (`window={clean_window}`, "
+                    f"`top_k={clean_top_k}`) PromQL `{promql}` (AMP_ENDPOINT unconfigured; degraded offline snapshot)."
+                ),
+            )
+
+        try:
+            payload = await self.amp_client.query(promql)
+            result_data = payload.get("data", {})
+            items = self._extract_fleet_items(clean_type, result_data)
+            return MCPToolCallResult(
+                tool_name="query_fleet_analytics",
+                success=True,
+                degraded=False,
+                error=None,
+                source="amp_live",
+                data={
+                    "query_type": clean_type,
+                    "window": clean_window,
+                    "top_k": clean_top_k,
+                    "promql": promql,
+                    "unit": _FLEET_UNITS.get(clean_type, ""),
+                    "items": items,
+                    "result": result_data,
+                },
+                formatted_context=(
+                    f"AMP live fleet query `{clean_type}` (`window={clean_window}`, `top_k={clean_top_k}`) "
+                    f"succeeded ({len(items)} item(s) returned)."
+                ),
+            )
+        except (AMPQueryError, httpx.HTTPError) as exc:
+            return MCPToolCallResult(
+                tool_name="query_fleet_analytics",
+                success=False,
+                degraded=True,
+                error=str(exc),
+                source="amp_error",
+                data={
+                    "query_type": clean_type,
+                    "window": clean_window,
+                    "top_k": clean_top_k,
+                    "promql": promql,
+                    "unit": _FLEET_UNITS.get(clean_type, ""),
+                    "items": [],
+                },
+                formatted_context=(
+                    f"AMP fleet query `{clean_type}` failed (degraded): {exc}"
+                ),
+            )
+
     async def invoke_tool(self, tool_name: str, arguments: dict[str, Any]) -> MCPToolCallResult:
         """Dispatch an MCP tool call by name with strict argument validation."""
         if tool_name == "query_prometheus":
@@ -1163,6 +1402,12 @@ class MCPToolRegistry:
                 endpoint=arguments.get("endpoint"),
                 filepath=arguments.get("filepath"),
                 window_minutes=int(arguments.get("window_minutes") or 15),
+            )
+        if tool_name == "query_fleet_analytics":
+            return await self.query_fleet_analytics(
+                query_type=str(arguments.get("query_type") or ""),
+                window=str(arguments.get("window") or "24h"),
+                top_k=int(arguments.get("top_k") if arguments.get("top_k") is not None else 5),
             )
         if tool_name == "get_server_context":
             return await self.get_server_context(

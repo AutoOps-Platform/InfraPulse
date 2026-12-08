@@ -19,13 +19,16 @@ import uuid
 from typing import Any
 
 from app.agent.prompts import build_rca_user_prompt, build_system_prompt
-from app.approvals.telegram import ApprovalRecord, TelegramHITLService
+from app.approvals.telegram import ApprovalRecord, TelegramChatMessage, TelegramHITLService
+from app.chat.assistant import SaSaAssistant
 from app.config import AIOpsSettings
+from app.correlation.correlator import AlertCorrelator, CorrelationGroup
 from app.decision.jev_client import JevDecisionClient
 from app.decision.policy_gate import DeterministicPolicyGate
 from app.guardrails.dedup import AlertDeduplicator, ResponseCache
-from app.guardrails.sanitizer import InputSanitizer
+from app.guardrails.sanitizer import GuardrailViolationError, InputSanitizer
 from app.integrations.management_client import ManagementIncidentClient
+from app.predictive.monitor import PredictiveMonitor
 from app.providers.base import BaseLLMProvider, InferenceRequest, InferenceResponse, ProviderError
 from app.providers.deepseek import DeepSeekProvider
 from app.providers.gemini import GeminiProvider
@@ -61,6 +64,9 @@ class SaSaAgent:
         mcp_tools: MCPToolRegistry | None = None,
         telegram_service: TelegramHITLService | None = None,
         management_client: ManagementIncidentClient | None = None,
+        correlator: AlertCorrelator | None = None,
+        predictive_monitor: PredictiveMonitor | None = None,
+        assistant: SaSaAssistant | None = None,
     ) -> None:
         self.settings = settings or AIOpsSettings.from_env()
         self.llm_provider = llm_provider or self._create_default_provider()
@@ -78,6 +84,18 @@ class SaSaAgent:
         self.mcp_tools = mcp_tools or self._create_default_mcp_tools()
         self.telegram_service = telegram_service or TelegramHITLService(self.settings)
         self.management_client = management_client or ManagementIncidentClient(self.settings)
+        self.correlator = correlator or AlertCorrelator()
+        self.predictive_monitor = predictive_monitor or PredictiveMonitor(
+            amp_client=self.mcp_tools.amp_client
+        )
+        self.assistant = assistant or SaSaAssistant(
+            settings=self.settings,
+            llm_provider=self.llm_provider,
+            mcp_tools=self.mcp_tools,
+            rag_pipeline=self.rag_pipeline,
+            predictive_monitor=self.predictive_monitor,
+            management_client=self.management_client,
+        )
         self._last_policy_by_fingerprint: dict[str, PolicyDecision] = {}
 
         if hasattr(self.telegram_service, "set_decision_hooks"):
@@ -103,6 +121,38 @@ class SaSaAgent:
                 on_decision=_persist_decision,
                 on_decision_fallback=_persist_fallback,
             )
+
+        if hasattr(self.telegram_service, "set_chat_hook"):
+            async def _handle_telegram_chat(chat_msg: TelegramChatMessage) -> str:
+                try:
+                    if chat_msg.command == "/predict":
+                        resp = await self.assistant.chat(
+                            chat_msg.query or "dự báo tài nguyên 24h",
+                            language="auto",
+                        )
+                        return resp.answer
+                    if chat_msg.command == "/runbooks":
+                        if not chat_msg.query:
+                            catalog = self.rag_pipeline.list_runbooks()
+                            lines = [f"📘 InfraPulse SRE Runbook Catalog ({len(catalog)} mục):"]
+                            for item in catalog[:10]:
+                                lines.append(
+                                    f"• {item['title']} [{item['domain']}/{item['os_type']}] — "
+                                    f"action: {item['action_id'] or 'manual-review'}"
+                                )
+                            lines.append("\nDùng `/runbooks <từ khóa>` để xem chi tiết Prechecks / Postchecks / Rollback.")
+                            return "\n".join(lines)
+                        resp = await self.assistant.chat(f"runbook {chat_msg.query}", language="auto")
+                        return resp.answer
+                    resp = await self.assistant.chat(
+                        chat_msg.query or chat_msg.text,
+                        language="auto",
+                    )
+                    return resp.answer
+                except GuardrailViolationError as exc:
+                    return f"🛡️ Yêu cầu bị từ chối bởi chính sách bảo mật: {exc}"
+
+            self.telegram_service.set_chat_hook(_handle_telegram_chat)
 
     def _create_default_provider(self) -> BaseLLMProvider:
         try:
@@ -270,10 +320,19 @@ class SaSaAgent:
         self,
         alert: AlertItem,
         policy: PolicyDecision,
+        *,
+        correlation_group: CorrelationGroup | None = None,
     ) -> tuple[list[str], list[str], str, list[Any], dict[str, Any] | None]:
         """Execute domain-aware MCP diagnostics, RAG runbook lookup, and safe allowlisted actions."""
         mcp_tool_summaries: list[str] = []
         executed_tools: list[str] = []
+
+        if correlation_group is not None:
+            mcp_tool_summaries.append(
+                f"Smart Alert Correlation ({correlation_group.group_id}): {correlation_group.causal_chain} "
+                f"(suppressed={correlation_group.suppressed_count}, "
+                f"combined_severity={correlation_group.combined_severity.value})."
+            )
 
         # 1. Domain metrics bundle (AMP SigV4 / parameterized PromQL)
         if hasattr(self.mcp_tools, "query_domain_metrics"):
@@ -342,24 +401,25 @@ class SaSaAgent:
             executed_tools.append("get_server_context")
 
         # 3. Multi-stage RAG runbook search
-        rag_query = " ".join(
-            filter(
-                None,
-                [
-                    alert.alert_name,
-                    alert.domain,
-                    alert.labels.get("container", ""),
-                    alert.labels.get("endpoint", ""),
-                    alert.annotations.get("summary", ""),
-                    alert.annotations.get("description", ""),
-                ],
-            )
-        )
+        rag_terms: list[str] = [
+            alert.alert_name,
+            alert.domain,
+            alert.labels.get("container", ""),
+            alert.labels.get("endpoint", ""),
+            alert.annotations.get("summary", ""),
+            alert.annotations.get("description", ""),
+        ]
+        if correlation_group is not None:
+            rag_terms.append("SmartAlertCascade")
+            rag_terms.append(correlation_group.causal_chain)
+            rag_terms.extend(sym.alert_name for sym in correlation_group.symptoms)
+
+        rag_query = " ".join(filter(None, rag_terms))
         rag_kwargs: dict[str, Any] = {
             "query": rag_query,
             "os_type": alert.labels.get("os") or alert.platform,
             "service": alert.labels.get("service") or alert.labels.get("container"),
-            "top_k": 2,
+            "top_k": 3 if correlation_group is not None else 2,
         }
         if "domain" in inspect.signature(self.mcp_tools.search_runbook).parameters:
             rag_kwargs["domain"] = alert.domain
@@ -400,14 +460,21 @@ class SaSaAgent:
         *,
         payload: AlertWebhookPayload,
         correlation_id: str,
+        correlation_group: CorrelationGroup | None = None,
     ) -> WebhookProcessingResult:
         """Run the full traceable pipeline for a single alert inside a webhook batch."""
         started = time.perf_counter()
         fingerprint = alert.compute_fingerprint()
+        corr_group_dict = (
+            correlation_group.model_dump(mode="json")
+            if correlation_group is not None
+            else None
+        )
 
-        # Handle resolved alerts immediately and clear deduplication cooldown & cached policy
+        # Handle resolved alerts immediately and clear deduplication cooldown, correlator, & cached policy
         if payload.status == AlertStatus.RESOLVED or alert.status == AlertStatus.RESOLVED:
             self.deduplicator.clear(fingerprint)
+            self.correlator.clear_fingerprint(fingerprint)
             self._last_policy_by_fingerprint.pop(fingerprint, None)
             jev_req = JevDecisionRequest(
                 fingerprint=fingerprint,
@@ -489,19 +556,45 @@ class SaSaAgent:
             )
 
         # Stage 4: Jev Decision Model + Deterministic Policy Gate
+        effective_declared_severity = alert.declared_severity
+        base_summary = alert.annotations.get("summary") or payload.message or payload.title
+        if correlation_group is not None:
+            if correlation_group.combined_severity == SeverityTier.CRITICAL:
+                effective_declared_severity = "critical"
+            base_summary = (
+                f"{base_summary} | Smart Correlation: {correlation_group.causal_chain}"
+                if base_summary
+                else correlation_group.causal_chain
+            )
+
         jev_request = JevDecisionRequest(
             fingerprint=fingerprint,
             server_id=alert.server_id,
             alert_name=alert.alert_name,
-            declared_severity=alert.declared_severity,
+            declared_severity=effective_declared_severity,
             status=alert.status.value,
             domain=alert.domain,
             target_id=alert.target_id,
-            summary=alert.annotations.get("summary") or payload.message or payload.title,
+            summary=base_summary,
             labels=alert.labels,
             annotations=alert.annotations,
         )
         jev_response = await self.jev_client.evaluate(jev_request)
+        if (
+            correlation_group is not None
+            and correlation_group.combined_severity == SeverityTier.CRITICAL
+            and jev_response.severity != SeverityTier.CRITICAL
+        ):
+            jev_response = jev_response.model_copy(
+                update={
+                    "severity": SeverityTier.CRITICAL,
+                    "recommended_model_tier": "reasoning",
+                    "rationale": (
+                        f"{jev_response.rationale} Escalated to CRITICAL due to correlated cascade: "
+                        f"{correlation_group.causal_chain}"
+                    ),
+                }
+            )
         policy = self.policy_gate.enforce(jev_response, alert_status=alert.status)
         self._remember_policy(fingerprint, policy)
 
@@ -509,8 +602,11 @@ class SaSaAgent:
         cached = self.response_cache.get(fingerprint)
         if cached is not None:
             self.deduplicator.record(fingerprint)
+            tg_notify_kwargs: dict[str, Any] = {"fingerprint": fingerprint}
+            if "correlation_group" in inspect.signature(self.telegram_service.notify_and_request_approval).parameters:
+                tg_notify_kwargs["correlation_group"] = corr_group_dict
             tg_receipt = await self.telegram_service.notify_and_request_approval(
-                alert, policy, cached, fingerprint=fingerprint
+                alert, policy, cached, **tg_notify_kwargs
             )
             tg_receipt_dict = tg_receipt.model_dump()
             await self.management_client.record_incident(
@@ -542,6 +638,7 @@ class SaSaAgent:
                 rca_report=cached,
                 notification_message=self._format_notification(alert, policy, cached),
                 telegram_receipt=tg_receipt_dict,
+                correlation_group=corr_group_dict,
                 trace=trace,
             )
 
@@ -552,7 +649,11 @@ class SaSaAgent:
             grounded_runbook_context,
             matched_chunks,
             executed_action_result,
-        ) = await self._run_stage6_diagnostics(alert, policy)
+        ) = await self._run_stage6_diagnostics(
+            alert,
+            policy,
+            correlation_group=correlation_group,
+        )
 
         # Stage 7: LLM Inference (with model_tier routing) + Output Schema Validation
         prompt_tokens = 0
@@ -563,6 +664,7 @@ class SaSaAgent:
             policy,
             grounded_runbook_context=grounded_runbook_context,
             mcp_tool_summaries=mcp_tool_summaries,
+            correlation_group=corr_group_dict,
         )
 
         try:
@@ -616,11 +718,14 @@ class SaSaAgent:
         self.response_cache.set(fingerprint, rca_report)
 
         # Stage 8: Telegram Notification & HITL Approval Dispatch + DB Persistence
+        tg_kwargs: dict[str, Any] = {"fingerprint": fingerprint}
+        if "correlation_group" in inspect.signature(self.telegram_service.notify_and_request_approval).parameters:
+            tg_kwargs["correlation_group"] = corr_group_dict
         tg_receipt = await self.telegram_service.notify_and_request_approval(
             alert,
             policy,
             rca_report,
-            fingerprint=fingerprint,
+            **tg_kwargs,
         )
         tg_receipt_dict = tg_receipt.model_dump()
         await self.management_client.record_incident(
@@ -656,6 +761,7 @@ class SaSaAgent:
             notification_message=self._format_notification(alert, policy, rca_report),
             telegram_receipt=tg_receipt_dict,
             executed_action_result=executed_action_result,
+            correlation_group=corr_group_dict,
             trace=trace,
         )
 
@@ -665,20 +771,77 @@ class SaSaAgent:
         *,
         correlation_id: str | None = None,
     ) -> WebhookProcessingResult:
-        """Execute the full Step 8 traceable pipeline for every alert in an incoming webhook batch."""
+        """Execute the full Step 8 traceable pipeline with Smart Alert Correlation."""
         corr_id = correlation_id or f"req-{uuid.uuid4().hex[:12]}"
 
         # Stage 1 & 2: Input validation & Prompt-Injection Guardrails across the entire batch
         InputSanitizer.validate_webhook_payload(payload)
 
+        # Propagate top-level RESOLVED status so correlator clears resolved fingerprints cleanly
+        effective_alerts = [
+            alert.model_copy(update={"status": AlertStatus.RESOLVED})
+            if payload.status == AlertStatus.RESOLVED and alert.status != AlertStatus.RESOLVED
+            else alert
+            for alert in payload.alerts
+        ]
+
+        # Smart Alert Correlation: collapse same-host cascading symptoms into 1 unified root-cause RCA
+        primary_alerts, groups_by_root_fp = self.correlator.correlate_batch(effective_alerts)
+
+        if not primary_alerts:
+            # All incoming alerts were downstream symptoms absorbed into an already-active root group
+            first_alert = effective_alerts[0]
+            active_group = next(iter(groups_by_root_fp.values()), None)
+            group_dict = active_group.model_dump(mode="json") if active_group is not None else None
+            root_fp = active_group.root_fingerprint if active_group is not None else first_alert.compute_fingerprint()
+            cached_policy = self._last_policy_by_fingerprint.get(root_fp)
+            cached_rca = self.response_cache.get(root_fp)
+            resolved_strategy = (
+                cached_policy.strategy
+                if cached_policy is not None
+                else ExecutionStrategy.ESCALATE_NOTIFY_ONLY
+                if (active_group and active_group.combined_severity == SeverityTier.CRITICAL)
+                else ExecutionStrategy.REQUEST_HITL_APPROVAL
+            )
+            trace = PipelineTraceMetadata(
+                correlation_id=corr_id,
+                fingerprint=first_alert.compute_fingerprint(),
+                deduplicated=True,
+                cache_hit=cached_rca is not None,
+                llm_provider=cached_rca.provider_name if cached_rca is not None else "none",
+                llm_model=cached_rca.model_name if cached_rca is not None else "none",
+            )
+            chain_msg = (
+                active_group.causal_chain
+                if active_group is not None
+                else f"Absorbed correlated symptom '{first_alert.alert_name}'"
+            )
+            return WebhookProcessingResult(
+                incident_fingerprint=first_alert.compute_fingerprint(),
+                server_id=first_alert.server_id,
+                alert_name=first_alert.alert_name,
+                strategy=resolved_strategy,
+                deduplicated=True,
+                cache_hit=cached_rca is not None,
+                policy_decision=cached_policy,
+                rca_report=cached_rca,
+                correlation_group=group_dict,
+                notification_message=f"[CORRELATED SYMPTOM SUPPRESSED] {chain_msg}",
+                alerts_processed=0,
+                batch_results=[],
+                trace=trace,
+            )
+
         results: list[WebhookProcessingResult] = []
-        total = len(payload.alerts)
-        for idx, alert in enumerate(payload.alerts):
+        total = len(primary_alerts)
+        for idx, alert in enumerate(primary_alerts):
             alert_corr_id = corr_id if total == 1 else f"{corr_id}-{idx + 1}"
+            group = groups_by_root_fp.get(alert.compute_fingerprint())
             result = await self._process_single_alert(
                 alert,
                 payload=payload,
                 correlation_id=alert_corr_id,
+                correlation_group=group,
             )
             results.append(result)
 
