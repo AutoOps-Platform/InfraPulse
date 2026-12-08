@@ -133,6 +133,16 @@ export interface AIOpsChatRequest {
   message: string;
   history?: AIOpsChatTurn[];
   language?: 'auto' | 'vi' | 'en';
+  reasoning_mode?: boolean;
+}
+export interface AIOpsReasoningStep {
+  step: number;
+  kind: 'tool_call' | 'thought' | string;
+  tool_name?: string | null;
+  arguments?: Record<string, unknown>;
+  summary: string;
+  status: 'ok' | 'degraded' | 'error' | string;
+  duration_ms: number;
 }
 export interface AIOpsDataPoint {
   label: string;
@@ -169,6 +179,8 @@ export interface AIOpsChatResponse {
   runbook_citations: AIOpsRunbookCitation[];
   predictive_warnings: PredictiveWarning[];
   suggested_followups: string[];
+  reasoning_steps?: AIOpsReasoningStep[];
+  reasoning_summary?: string | null;
   provider: string;
   model: string;
   degraded: boolean;

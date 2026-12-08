@@ -24,12 +24,13 @@ function routes() {
 const id = '11111111-1111-4111-8111-111111111111';
 const vmRoot = '/grafana/a/infrapulse-infrapulse-app/vms';
 
-test('plugin offers default VM menu, SSL Certificates, and AIOps Incidents to Viewers', () => {
+test('plugin offers default VM menu, SSL Certificates, AIOps Incidents, and SaSa AI Assistant to Viewers', () => {
   const pages = manifest.includes.filter(({ addToNav, type }) => type === 'page' && addToNav);
   assert.deepEqual(pages.map(({ name, path, defaultNav, role }) => [name, path, defaultNav, role]), [
     ['VMs', '/a/infrapulse-infrapulse-app/vms', true, 'Viewer'],
     ['SSL Certificates', '/a/infrapulse-infrapulse-app/ssl', false, 'Viewer'],
     ['AIOps Incidents', '/a/infrapulse-infrapulse-app/incidents', false, 'Viewer'],
+    ['SaSa AI Assistant', '/a/infrapulse-infrapulse-app/assistant', false, 'Viewer'],
   ]);
 });
 
@@ -65,9 +66,11 @@ test('Grafana Go proxy allowlists SaSa AI assistant, predictive scan, and runboo
   assert.match(appTestGo, /\{"POST",\s*"api\/v1\/aiops\/runbooks",\s*"api\/v1\/aiops\/runbooks"\}/);
 });
 
-test('SaSa AI Assistant client types, UI panel, and AIOpsIncidents toggle are wired together', () => {
+test('SaSa AI Assistant client types, UI panel, dedicated page, and AIOpsIncidents link are wired together', () => {
   const typesTs = readFileSync(new URL('api/types.ts', sourceRoot), 'utf8');
   const clientTs = readFileSync(new URL('api/client.ts', sourceRoot), 'utf8');
+  const appTsx = readFileSync(new URL('App.tsx', sourceRoot), 'utf8');
+  const assistantPageTsx = readFileSync(new URL('pages/SaSaAssistant.tsx', sourceRoot), 'utf8');
   const panelTsx = readFileSync(new URL('components/SaSaAssistantPanel.tsx', sourceRoot), 'utf8');
   const incidentsTsx = readFileSync(new URL('pages/AIOpsIncidents.tsx', sourceRoot), 'utf8');
 
@@ -102,9 +105,9 @@ test('SaSa AI Assistant client types, UI panel, and AIOpsIncidents toggle are wi
   assert.match(panelTsx, /runbook_citations/);
   assert.match(panelTsx, /suggested_followups/);
 
-  assert.match(incidentsTsx, /import\s+\{\s*SaSaAssistantPanel\s*\}\s+from\s+'\.\.\/components\/SaSaAssistantPanel'/);
-  assert.match(incidentsTsx, /💬 Hỏi SaSa AI/);
-  assert.match(incidentsTsx, /<SaSaAssistantPanel\b/);
+  assert.match(appTsx, /<Route\s+path="assistant"\s+element=\{<SaSaAssistant\s*\/>\}\s*\/>/);
+  assert.match(assistantPageTsx, /<SaSaAssistantPanel\s+fullPage\s*\/>/);
+  assert.match(incidentsTsx, /\/a\/infrapulse-infrapulse-app\/assistant/);
   assert.match(incidentsTsx, /Phê duyệt \(Approve\)/);
   assert.match(incidentsTsx, /Từ chối \(Reject\)/);
 });

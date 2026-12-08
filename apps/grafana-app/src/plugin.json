@@ -41,6 +41,14 @@
       "addToNav": true,
       "defaultNav": false,
       "role": "Viewer"
+    },
+    {
+      "type": "page",
+      "name": "SaSa AI Assistant",
+      "path": "/a/infrapulse-infrapulse-app/assistant",
+      "addToNav": true,
+      "defaultNav": false,
+      "role": "Viewer"
     }
   ]
 }

@@ -6,6 +6,16 @@ export const getStyles = (t: GrafanaTheme2) => ({
     padding-bottom: ${t.spacing(4)};
     min-width: 0;
   `,
+  fullViewport: css`
+    height: calc(100dvh - 56px);
+    max-height: 100%;
+    padding: ${t.spacing(1.5, 2)};
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    overflow: hidden;
+  `,
   nav: css`
     display: flex;
     flex-wrap: wrap;

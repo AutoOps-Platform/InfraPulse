@@ -3,9 +3,11 @@ import { css } from '@emotion/css';
 import type { GrafanaTheme2 } from '@grafana/data';
 import { Alert, Badge, Button, IconButton, Input, Spinner, useStyles2 } from '@grafana/ui';
 import { api, errorMessage } from '../api/client';
+import { MarkdownMessage } from './MarkdownMessage';
 import type {
   AIOpsChatResponse,
   AIOpsChatTurn,
+  AIOpsReasoningStep,
   PredictiveScanResponse,
   PredictiveWarning,
   RunbookCatalogItem,
@@ -22,6 +24,7 @@ interface ChatMessage {
 }
 
 const QUICK_PROMPTS: readonly string[] = [
+  'Liệt kê các VM đang online',
   'VM nào đang tốn RAM nhất 24h qua?',
   'Container nào restart nhiều nhất tuần này?',
   'Chứng chỉ SSL nào sắp hết hạn?',
@@ -39,15 +42,23 @@ const getAssistantStyles = (t: GrafanaTheme2) => ({
     overflow: hidden;
     box-shadow: ${t.shadows.z2};
   `,
+  panelFullPage: css`
+    flex: 1 1 0;
+    min-height: 0;
+    margin-bottom: 0;
+    display: flex;
+    flex-direction: column;
+  `,
   header: css`
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: ${t.spacing(1.5)};
-    padding: ${t.spacing(1.5, 2)};
+    padding: ${t.spacing(1.25, 2)};
     background: ${t.colors.background.primary};
     border-bottom: 1px solid ${t.colors.border.weak};
+    flex-shrink: 0;
   `,
   brandWrap: css`
     display: flex;
@@ -101,10 +112,28 @@ const getAssistantStyles = (t: GrafanaTheme2) => ({
     flex-direction: column;
     gap: ${t.spacing(1.5)};
   `,
+  bodyFullPage: css`
+    flex: 1 1 0;
+    min-height: 0;
+    padding: ${t.spacing(1.5, 2)};
+    gap: ${t.spacing(1.25)};
+    overflow: hidden;
+  `,
+  bodyScrollable: css`
+    flex: 1 1 0;
+    min-height: 0;
+    overflow-y: auto;
+  `,
   suggestionsWrap: css`
     display: flex;
     flex-wrap: wrap;
     gap: ${t.spacing(0.75)};
+  `,
+  suggestionsRowSingle: css`
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding-bottom: 2px;
+    scrollbar-width: thin;
   `,
   suggestionChip: css`
     background: ${t.colors.background.canvas};
@@ -114,6 +143,8 @@ const getAssistantStyles = (t: GrafanaTheme2) => ({
     padding: 5px 12px;
     font-size: ${t.typography.bodySmall.fontSize};
     cursor: pointer;
+    white-space: nowrap;
+    flex-shrink: 0;
     transition: all 0.15s ease;
     &:hover:not(:disabled) {
       border-color: ${t.colors.primary.border};
@@ -135,6 +166,11 @@ const getAssistantStyles = (t: GrafanaTheme2) => ({
     background: ${t.colors.background.canvas};
     border: 1px solid ${t.colors.border.weak};
     border-radius: ${t.shape.radius.default};
+  `,
+  messagesBoxFullPage: css`
+    flex: 1 1 0;
+    min-height: 0;
+    max-height: none;
   `,
   emptyState: css`
     text-align: center;
@@ -224,6 +260,67 @@ const getAssistantStyles = (t: GrafanaTheme2) => ({
     white-space: pre-wrap;
     word-break: break-all;
   `,
+  reasoningBox: css`
+    background: ${t.colors.background.primary};
+    border: 1px solid ${t.colors.border.weak};
+    border-radius: ${t.shape.radius.default};
+    padding: ${t.spacing(0.75, 1.25)};
+  `,
+  reasoningList: css`
+    display: flex;
+    flex-direction: column;
+    gap: ${t.spacing(0.75)};
+    margin-top: ${t.spacing(0.75)};
+  `,
+  reasoningStep: css`
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: ${t.spacing(0.75, 1)};
+    border-radius: ${t.shape.radius.default};
+    background: ${t.colors.background.canvas};
+    border: 1px solid ${t.colors.border.weak};
+    font-size: 12px;
+  `,
+  reasoningStepHead: css`
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: ${t.spacing(0.75)};
+  `,
+  reasoningThought: css`
+    margin: 0;
+    white-space: pre-wrap;
+    color: ${t.colors.text.secondary};
+    font-size: 12px;
+    line-height: 1.5;
+  `,
+  reasoningToggleBtn: css`
+    background: ${t.colors.background.canvas};
+    border: 1px solid ${t.colors.border.weak};
+    color: ${t.colors.text.secondary};
+    border-radius: ${t.shape.radius.default};
+    padding: 6px 10px;
+    font-size: 12px;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: all 0.15s ease;
+    &:hover:not(:disabled) {
+      border-color: ${t.colors.border.strong};
+      color: ${t.colors.text.primary};
+    }
+    &:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+  `,
+  reasoningToggleActive: css`
+    background: ${t.colors.primary.transparent};
+    border-color: ${t.colors.primary.border};
+    color: ${t.colors.primary.text};
+    font-weight: ${t.typography.fontWeightMedium};
+  `,
   miniTable: css`
     width: 100%;
     border-collapse: collapse;
@@ -269,6 +366,7 @@ const getAssistantStyles = (t: GrafanaTheme2) => ({
     display: flex;
     gap: ${t.spacing(1)};
     align-items: center;
+    flex-shrink: 0;
   `,
   composerInput: css`
     flex: 1;
@@ -413,6 +511,79 @@ function PredictiveWarningCard({ warning }: { warning: PredictiveWarning }) {
   );
 }
 
+function AgentReasoningCollapsible({
+  steps,
+  reasoningSummary,
+}: {
+  steps: AIOpsReasoningStep[];
+  reasoningSummary?: string | null;
+}) {
+  const ui = useStyles2(getAssistantStyles);
+  const [expanded, setExpanded] = useState(false);
+
+  if (steps.length === 0 && !reasoningSummary) {
+    return null;
+  }
+
+  const toolSteps = steps.filter((s) => s.kind === 'tool_call');
+  const label =
+    toolSteps.length > 0
+      ? `Quá trình suy luận & công cụ đã dùng (${toolSteps.length} tool • ${steps.length} bước)`
+      : `Quá trình suy luận (${steps.length || 1} bước)`;
+
+  return (
+    <div className={ui.reasoningBox}>
+      <button type="button" className={ui.promqlToggle} onClick={() => setExpanded((prev) => !prev)}>
+        <span>{expanded ? '▾' : '▸'}</span>
+        <span>{label}</span>
+      </button>
+      {expanded && (
+        <div className={ui.reasoningList}>
+          {steps.map((s) => {
+            const argEntries = Object.entries(s.arguments ?? {}).filter(
+              ([, v]) => v !== undefined && v !== null && v !== '',
+            );
+            const statusColor = s.status === 'error' ? 'red' : s.status === 'degraded' ? 'orange' : 'green';
+            return (
+              <div key={`${s.step}-${s.kind}-${s.tool_name ?? 'thought'}`} className={ui.reasoningStep}>
+                <div className={ui.reasoningStepHead}>
+                  <div className={ui.badgeRow}>
+                    <span className={ui.tag}>Bước {s.step}</span>
+                    {s.kind === 'tool_call' ? (
+                      <Badge text={`Tool: ${s.tool_name ?? 'unknown'}`} color="blue" />
+                    ) : (
+                      <Badge text="Reasoning" color="purple" />
+                    )}
+                    <Badge text={s.status} color={statusColor} />
+                  </div>
+                  <span className={ui.brandSub}>{Math.round(s.duration_ms)}ms</span>
+                </div>
+                {argEntries.length > 0 && (
+                  <div className={ui.brandSub}>
+                    Tham số:{' '}
+                    <span className={ui.monoVal}>
+                      {argEntries.map(([k, v]) => `${k}=${JSON.stringify(v)}`).join(', ')}
+                    </span>
+                  </div>
+                )}
+                {s.summary && <p className={ui.reasoningThought}>{s.summary}</p>}
+              </div>
+            );
+          })}
+          {steps.every((s) => s.kind !== 'thought') && reasoningSummary && (
+            <div className={ui.reasoningStep}>
+              <div className={ui.badgeRow}>
+                <Badge text="Chain of Thought" color="purple" />
+              </div>
+              <p className={ui.reasoningThought}>{reasoningSummary}</p>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function PromqlCollapsible({ queries }: { queries: string[] }) {
   const ui = useStyles2(getAssistantStyles);
   const [expanded, setExpanded] = useState(false);
@@ -440,18 +611,20 @@ function PromqlCollapsible({ queries }: { queries: string[] }) {
 
 export interface SaSaAssistantPanelProps {
   onClose?: () => void;
+  fullPage?: boolean;
 }
 
-export function SaSaAssistantPanel({ onClose }: SaSaAssistantPanelProps) {
+export function SaSaAssistantPanel({ onClose, fullPage = false }: SaSaAssistantPanelProps) {
   const ui = useStyles2(getAssistantStyles);
   const [activeTab, setActiveTab] = useState<AssistantTab>('chat');
 
   // Chat state
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [draft, setDraft] = useState('');
+  const [reasoningMode, setReasoningMode] = useState(false);
   const [chatLoading, setChatLoading] = useState(false);
   const [chatError, setChatError] = useState<string>();
-  const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const messagesBoxRef = useRef<HTMLDivElement | null>(null);
   const chatAbortRef = useRef<AbortController | null>(null);
 
   // Predictive scan state
@@ -478,7 +651,11 @@ export function SaSaAssistantPanel({ onClose }: SaSaAssistantPanelProps) {
   }, []);
 
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    const box = messagesBoxRef.current;
+    if (!box || (messages.length === 0 && !chatLoading)) {
+      return;
+    }
+    box.scrollTo({ top: box.scrollHeight, behavior: 'smooth' });
   }, [messages, chatLoading]);
 
   const sendChatMessage = useCallback(
@@ -512,6 +689,7 @@ export function SaSaAssistantPanel({ onClose }: SaSaAssistantPanelProps) {
             message: text,
             history,
             language: 'auto',
+            reasoning_mode: reasoningMode,
           },
           controller.signal,
         );
@@ -533,7 +711,7 @@ export function SaSaAssistantPanel({ onClose }: SaSaAssistantPanelProps) {
         }
       }
     },
-    [chatLoading, messages],
+    [chatLoading, messages, reasoningMode],
   );
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
@@ -611,7 +789,7 @@ export function SaSaAssistantPanel({ onClose }: SaSaAssistantPanelProps) {
   }, [runbooks, runbookSearch]);
 
   return (
-    <section className={ui.panel} aria-label="SaSa AI Assistant">
+    <section className={`${ui.panel} ${fullPage ? ui.panelFullPage : ''}`} aria-label="SaSa AI Assistant">
       <div className={ui.header}>
         <div className={ui.brandWrap}>
           <div>
@@ -659,10 +837,10 @@ export function SaSaAssistantPanel({ onClose }: SaSaAssistantPanelProps) {
       </div>
 
       {activeTab === 'chat' && (
-        <div className={ui.body}>
-          <div>
+        <div className={`${ui.body} ${fullPage ? ui.bodyFullPage : ''}`}>
+          <div style={{ flexShrink: 0 }}>
             <div className={ui.sectionLabel}>Gợi ý nhanh</div>
-            <div className={ui.suggestionsWrap}>
+            <div className={`${ui.suggestionsWrap} ${fullPage ? ui.suggestionsRowSingle : ''}`}>
               {QUICK_PROMPTS.map((prompt) => (
                 <button
                   key={prompt}
@@ -683,7 +861,11 @@ export function SaSaAssistantPanel({ onClose }: SaSaAssistantPanelProps) {
             </Alert>
           )}
 
-          <div className={ui.messagesBox} aria-live="polite">
+          <div
+            ref={messagesBoxRef}
+            className={`${ui.messagesBox} ${fullPage ? ui.messagesBoxFullPage : ''}`}
+            aria-live="polite"
+          >
             {messages.length === 0 ? (
               <div className={ui.emptyState}>
                 Chọn một câu hỏi gợi ý ở trên hoặc nhập câu hỏi về CPU, RAM, Disk, Container, SSL hay Runbook xử lý sự cố.
@@ -697,7 +879,13 @@ export function SaSaAssistantPanel({ onClose }: SaSaAssistantPanelProps) {
                 ) : (
                   <div key={msg.id} className={ui.msgRowAssistant}>
                     <div className={ui.bubbleAssistant}>
-                      <p className={ui.answerText}>{msg.content}</p>
+                      {msg.response && (
+                        <AgentReasoningCollapsible
+                          steps={msg.response.reasoning_steps ?? []}
+                          reasoningSummary={msg.response.reasoning_summary}
+                        />
+                      )}
+                      <MarkdownMessage content={msg.content} />
 
                       {msg.response && (
                         <>
@@ -795,23 +983,35 @@ export function SaSaAssistantPanel({ onClose }: SaSaAssistantPanelProps) {
 
             {chatLoading && (
               <div className={ui.metaRow} role="status">
-                <Spinner /> SaSa AI đang phân tích metrics &amp; runbooks…
+                <Spinner />{' '}
+                {reasoningMode
+                  ? 'SaSa AI (DeepSeek Reasoner) đang suy luận sâu & gọi công cụ…'
+                  : 'SaSa AI đang suy luận & truy vấn công cụ read-only…'}
               </div>
             )}
-            <div ref={messagesEndRef} />
           </div>
 
           <div className={ui.composer}>
             <div className={ui.composerInput}>
               <Input
                 aria-label="Nhập câu hỏi cho SaSa AI"
-                placeholder="Hỏi SaSa AI (nhấn Enter để gửi)…"
+                placeholder="Hỏi tự do về VM online/offline, CPU/RAM/Disk, Container, SSL, Sự cố, Runbook…"
                 value={draft}
                 disabled={chatLoading}
                 onChange={(e) => setDraft(e.currentTarget.value)}
                 onKeyDown={handleKeyDown}
               />
             </div>
+            <button
+              type="button"
+              className={`${ui.reasoningToggleBtn} ${reasoningMode ? ui.reasoningToggleActive : ''}`}
+              aria-pressed={reasoningMode}
+              disabled={chatLoading}
+              title="Bật để dùng deepseek-reasoner suy luận sâu (chậm hơn một chút); mặc định dùng deepseek-chat gọi tool nhanh."
+              onClick={() => setReasoningMode((prev) => !prev)}
+            >
+              {reasoningMode ? 'Suy luận sâu: BẬT' : 'Suy luận sâu'}
+            </button>
             <Button
               variant="primary"
               disabled={chatLoading || draft.trim().length === 0}
@@ -836,7 +1036,7 @@ export function SaSaAssistantPanel({ onClose }: SaSaAssistantPanelProps) {
       )}
 
       {activeTab === 'predictive' && (
-        <div className={ui.body}>
+        <div className={`${ui.body} ${fullPage ? ui.bodyScrollable : ''}`}>
           <div className={ui.toolbar}>
             <div className={ui.brandSub}>
               Phân tích xu hướng tăng tuyến tính (ETA cạn RAM/Disk) &amp; bất thường Z-score (CPU/Network) toàn fleet trong 24 giờ gần nhất.
@@ -896,7 +1096,7 @@ export function SaSaAssistantPanel({ onClose }: SaSaAssistantPanelProps) {
       )}
 
       {activeTab === 'runbooks' && (
-        <div className={ui.body}>
+        <div className={`${ui.body} ${fullPage ? ui.bodyScrollable : ''}`}>
           <div className={ui.toolbar}>
             <div style={{ width: '340px', maxWidth: '100%' }}>
               <Input
