@@ -214,6 +214,11 @@ export class AiopsChatRequestDto {
   @IsString()
   @IsIn(AIOPS_CHAT_LANGUAGES)
   language?: 'auto' | 'vi' | 'en';
+
+  @ApiPropertyOptional({ default: false })
+  @IsOptional()
+  @IsBoolean()
+  reasoning_mode?: boolean;
 }
 
 export class AiopsPredictiveScanRequestDto {

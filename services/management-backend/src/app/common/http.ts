@@ -138,9 +138,9 @@ export function installHttpBoundary(
   server.maxHeaderSize = 16 * 1024;
   server.maxHeadersCount = 64;
   server.headersTimeout = 5000;
-  server.requestTimeout = 5000;
+  server.requestTimeout = 70_000;
   server.keepAliveTimeout = 5000;
-  server.setTimeout(10_000);
+  server.setTimeout(70_000);
 
   const express = app.getHttpAdapter().getInstance() as {
     disable: (name: string) => void;
