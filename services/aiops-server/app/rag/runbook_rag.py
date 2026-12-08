@@ -15,11 +15,13 @@ import math
 import re
 from collections import Counter
 from pathlib import Path
+from typing import Any
 
 from pydantic import BaseModel, Field
 
 _WORD_RE = re.compile(r"[a-z0-9_]{2,}")
 _ACTION_RE = re.compile(r"\*\*Recommended Action:\*\*\s*`([^`]+)`", re.IGNORECASE)
+_ALLOWED_ACTIONS_RE = re.compile(r"\*\*Allowed Actions:\*\*\s*(.+)", re.IGNORECASE)
 _DOMAIN_RE = re.compile(r"\*\*Domain:\*\*\s*`([^`]+)`", re.IGNORECASE)
 _OS_RE = re.compile(r"\*\*OS:\*\*\s*`([^`]+)`", re.IGNORECASE)
 _SIGNALS_RE = re.compile(r"\*\*Signals:\*\*\s*(.+)", re.IGNORECASE)
@@ -39,6 +41,10 @@ class RunbookChunk(BaseModel):
     alert_keywords: list[str] = Field(default_factory=list)
     content: str
     action_id: str | None = None
+    prechecks: list[str] = Field(default_factory=list)
+    postchecks: list[str] = Field(default_factory=list)
+    rollback: str = ""
+    allowed_actions: list[str] = Field(default_factory=list)
 
 
 class RunbookRetrievalResult(BaseModel):
@@ -68,6 +74,15 @@ DEFAULT_RUNBOOK_CHUNKS: tuple[RunbookChunk, ...] = (
             "rss",
         ],
         action_id="restart-approved-service",
+        allowed_actions=["restart-approved-service", "collect-container-diagnostics"],
+        prechecks=[
+            "Query AMP `node_memory_MemAvailable_bytes`, `node_memory_MemTotal_bytes`, `node_memory_SwapFree_bytes`, and `node_pressure_memory_waiting_seconds_total` over the last 15m.",
+            "Verify whether memory growth is confined to an approved worker service using `get_server_context`.",
+        ],
+        postchecks=[
+            "Confirm Linux memory utilization drops below 75% within 5 minutes of approved restart.",
+        ],
+        rollback="Revert the recent application deployment or scale down worker concurrency if RAM rises back above 85%.",
         content=(
             "1. Pre-check: Query AMP `node_memory_MemAvailable_bytes`, `node_memory_MemTotal_bytes`, "
             "`node_memory_SwapFree_bytes`, and `node_pressure_memory_waiting_seconds_total` over the last 15m.\n"
@@ -87,6 +102,15 @@ DEFAULT_RUNBOOK_CHUNKS: tuple[RunbookChunk, ...] = (
         service_tags=["web", "api", "worker", "compute"],
         alert_keywords=["cpuhigh", "highcpu", "linuxcpuhigh", "cpu", "load", "saturation", "throttling"],
         action_id="restart-approved-service",
+        allowed_actions=["restart-approved-service", "refresh-metrics-collector-cache"],
+        prechecks=[
+            "Query AMP `node_cpu_seconds_total{mode=\"idle\"}`, `node_load1`, and `node_pressure_cpu_waiting_seconds_total` (or `windows_cpu_time_total` on Windows) over 15m.",
+            "Check if high CPU correlates with a legitimate traffic spike or runaway worker thread.",
+        ],
+        postchecks=[
+            "Confirm CPU utilization drops below 70% and scheduling queue stabilizes within 5 minutes.",
+        ],
+        rollback="Shift traffic to healthy nodes and roll back recent service release if CPU saturation persists.",
         content=(
             "1. Pre-check: Query AMP `node_cpu_seconds_total{mode=\"idle\"}`, `node_load1`, and "
             "`node_pressure_cpu_waiting_seconds_total` (or `windows_cpu_time_total` on Windows) over 15m.\n"
@@ -103,6 +127,15 @@ DEFAULT_RUNBOOK_CHUNKS: tuple[RunbookChunk, ...] = (
         service_tags=["storage", "logging", "tmp", "cache"],
         alert_keywords=["diskspacelow", "linuxdisklow", "temp_cleanup_needed", "disk", "tmp", "log_rotate", "inode"],
         action_id="cleanup-temp-directory",
+        allowed_actions=["cleanup-temp-directory", "rotate-noncritical-logs"],
+        prechecks=[
+            "Inspect filesystem availability via AMP `node_filesystem_avail_bytes` and `node_filesystem_size_bytes`.",
+            "Confirm target path is `/tmp` or non-critical rotated logs and never persistent data or Alloy spool files.",
+        ],
+        postchecks=[
+            "Verify free disk space exceeds 20% and Alloy telemetry continues reporting.",
+        ],
+        rollback="Temp cleanup is non-reversible for scratch files; disable verbose debug logging or expand volume if disk fills again.",
         content=(
             "1. Pre-check: Inspect filesystem availability via AMP `node_filesystem_avail_bytes` and "
             "`node_filesystem_size_bytes` (Grafana Alloy excludes virtual mounts).\n"
@@ -120,6 +153,15 @@ DEFAULT_RUNBOOK_CHUNKS: tuple[RunbookChunk, ...] = (
         service_tags=["postgres", "database", "amp", "alloy", "ssm"],
         alert_keywords=["postgresinstancedown", "databaseservicedown", "vmhostdown", "hostdown", "alloy_down", "outage", "down", "critical"],
         action_id=None,
+        allowed_actions=[],
+        prechecks=[
+            "Execute read-only diagnostics (`query_domain_metrics`, `get_server_context`) only.",
+            "Verify AWS SSM connectivity, Grafana Alloy health, and Neon PostgreSQL reachability.",
+        ],
+        postchecks=[
+            "Confirm host heartbeat `up == 1` and `monitoring_health == \"Fresh\"` after manual recovery.",
+        ],
+        rollback="Fail over workloads to standby hosts or healthy database replicas before attempting node replacement.",
         content=(
             "1. CRITICAL POLICY: Automated remediation is STRICTLY FORBIDDEN for database, host, or Grafana Alloy outages.\n"
             "2. Execute read-only diagnostics (`query_domain_metrics`, `get_server_context`) only.\n"
@@ -168,11 +210,103 @@ class RunbookRAGPipeline:
             return "ssl", "any", ["ssl", "tls", "x509", "https", "certificate"]
         if "docker" in stem or "container" in stem:
             return "container", "any", ["docker", "container", "cadvisor", "runtime"]
+        if "cascade" in stem or "smart-alert" in stem:
+            return "vm", "any", ["correlation", "cascade", "smart-alert", "vm", "container", "oom"]
+        if "predictive" in stem or "exhaustion" in stem:
+            return "vm", "any", ["predictive", "forecast", "exhaustion", "anomaly", "spike"]
+        if "load" in stem or "performance" in stem:
+            return "vm", "any", ["performance", "load-test", "k6", "locust", "benchmark"]
         if "windows" in stem:
             return "vm", "windows", ["windows", "vm", "alloy", "ssm"]
         if "linux" in stem:
             return "vm", "linux", ["linux", "vm", "alloy", "ssm"]
         return "vm", "any", [stem]
+
+    @staticmethod
+    def _extract_structured_list(section_text: str, label: str) -> list[str]:
+        """Extract bullet/numbered items belonging to a structured label (e.g. `Prechecks:`)."""
+        header_re = re.compile(
+            rf"(?im)^[ \t]*(?:[-*]\s*)?(?:\*\*)?{re.escape(label)}:(?:\*\*)?[ \t]*(.*)$"
+        )
+        next_field_re = re.compile(
+            r"(?i)^[ \t]*[-*]\s*\*\*[A-Za-z][A-Za-z0-9 _/-]*:\*\*"
+        )
+        lines = section_text.splitlines()
+        items: list[str] = []
+
+        for idx, line in enumerate(lines):
+            m = header_re.match(line)
+            if not m:
+                continue
+            inline = m.group(1).strip().strip("*").strip()
+            if inline:
+                items.append(inline)
+            for sub in lines[idx + 1 :]:
+                if not sub.strip():
+                    if items:
+                        break
+                    continue
+                if next_field_re.match(sub):
+                    break
+                if re.match(r"^[ \t]*#{1,4}\s+", sub):
+                    break
+                if re.match(r"^(?:[-*]\s*)?(?:Prechecks|Postchecks|Rollback|Procedures|Allowed Actions|Signals|Domain)\s*:", sub.strip(), re.IGNORECASE):
+                    break
+                # Indented bullet or numbered item
+                sub_match = re.match(r"^[ \t]+(?:[-*]|\d+\.)\s+(.+)$", sub)
+                if sub_match:
+                    items.append(sub_match.group(1).strip())
+                elif re.match(r"^[-*]\s+(.+)$", sub.strip()) and not line.lstrip().startswith("-"):
+                    items.append(re.sub(r"^[-*]\s+", "", sub.strip()))
+                else:
+                    break
+            break
+        return items
+
+    @staticmethod
+    def _extract_rollback(section_text: str) -> str:
+        """Extract a concise rollback instruction string from a runbook section."""
+        items = RunbookRAGPipeline._extract_structured_list(section_text, "Rollback")
+        return " ".join(items).strip()
+
+    @staticmethod
+    def _extract_allowed_actions(section_text: str) -> list[str]:
+        """Extract backtick-delimited action slugs from `Allowed Actions:`."""
+        match = _ALLOWED_ACTIONS_RE.search(section_text)
+        if not match:
+            plain = re.search(r"(?im)^[ \t]*(?:[-*]\s*)?Allowed Actions:\s*(.+)$", section_text)
+            if not plain:
+                return []
+            raw = plain.group(1)
+        else:
+            raw = match.group(1)
+        actions = [
+            tok.strip()
+            for tok in re.findall(r"`([^`]+)`", raw)
+            if tok.strip() and tok.strip().lower() not in {"none", "manual-review"}
+        ]
+        if not actions:
+            for part in raw.split(","):
+                cleaned = part.strip().strip("`").strip()
+                if cleaned and cleaned.lower() not in {"none", "manual-review"}:
+                    actions.append(cleaned)
+        return actions
+
+    @staticmethod
+    def _build_chunk_summary(chunk: RunbookChunk) -> str:
+        """Build a concise 1-2 line summary for the runbook catalog API."""
+        for line in chunk.content.splitlines():
+            cleaned = line.strip()
+            if not cleaned:
+                continue
+            if cleaned.startswith("- **Domain:") or cleaned.startswith("- **Allowed Actions:") or cleaned.startswith("- **Signals:"):
+                continue
+            if cleaned.startswith("- **Prechecks:") or cleaned.startswith("- **Procedures:"):
+                continue
+            cleaned = re.sub(r"^(?:[-*]|\d+\.)\s+", "", cleaned)
+            if cleaned:
+                return cleaned[:240]
+        return chunk.title
 
     def _rebuild_index(self) -> None:
         """Build TF-IDF statistics across all registered runbook chunks."""
@@ -288,6 +422,13 @@ class RunbookRAGPipeline:
                     if norm and norm not in keywords:
                         keywords.append(norm)
 
+            prechecks = self._extract_structured_list(stripped, "Prechecks")
+            postchecks = self._extract_structured_list(stripped, "Postchecks")
+            rollback = self._extract_rollback(stripped)
+            allowed_actions = self._extract_allowed_actions(stripped)
+            if action_id and action_id not in allowed_actions and action_id.lower() not in {"none", "manual-review"}:
+                allowed_actions = [action_id, *allowed_actions]
+
             chunk = RunbookChunk(
                 chunk_id=f"rb-{stem}-{seq:03d}",
                 title=current_title,
@@ -296,8 +437,12 @@ class RunbookRAGPipeline:
                 os_type=sec_os,
                 service_tags=list(base_tags),
                 alert_keywords=keywords,
-                content=stripped[:2000],
+                content=stripped[:3500],
                 action_id=action_id,
+                prechecks=prechecks,
+                postchecks=postchecks,
+                rollback=rollback,
+                allowed_actions=allowed_actions,
             )
             self.chunks.append(chunk)
             self._seen_keys.add(dedup_key)
@@ -387,6 +532,26 @@ class RunbookRAGPipeline:
         results.sort(key=lambda r: (r.score, len(r.matched_terms)), reverse=True)
         return results[: max(1, top_k)]
 
+    def list_runbooks(self) -> list[dict[str, Any]]:
+        """Return structured runbook catalog items for `GET /api/v1/runbooks`."""
+        items: list[dict[str, Any]] = []
+        for chunk in self.chunks:
+            items.append(
+                {
+                    "chunk_id": chunk.chunk_id,
+                    "title": chunk.title,
+                    "source": chunk.source,
+                    "domain": chunk.domain,
+                    "os_type": chunk.os_type,
+                    "action_id": chunk.action_id,
+                    "prechecks": list(chunk.prechecks),
+                    "postchecks": list(chunk.postchecks),
+                    "rollback": chunk.rollback,
+                    "summary": self._build_chunk_summary(chunk),
+                }
+            )
+        return items
+
     @staticmethod
     def format_grounded_context(results: list[RunbookRetrievalResult]) -> str:
         """Format retrieved runbook chunks into a structured `<grounded_runbook_context>` block."""
@@ -396,10 +561,18 @@ class RunbookRAGPipeline:
         blocks: list[str] = ["<grounded_runbook_context>"]
         for idx, item in enumerate(results, start=1):
             c = item.chunk
+            extra_lines: list[str] = []
+            if c.prechecks:
+                extra_lines.append("Prechecks: " + " | ".join(c.prechecks))
+            if c.postchecks:
+                extra_lines.append("Postchecks: " + " | ".join(c.postchecks))
+            if c.rollback:
+                extra_lines.append(f"Rollback: {c.rollback}")
+            extra_block = ("\n" + "\n".join(extra_lines)) if extra_lines else ""
             blocks.append(
                 f"[{idx}] Runbook: {c.title} (id={c.chunk_id}, domain={c.domain}, source={c.source}, "
                 f"relevance={item.score}, recommended_action={c.action_id or 'manual-review'})\n"
-                f"{c.content}"
+                f"{c.content}{extra_block}"
             )
         blocks.append("</grounded_runbook_context>")
         return "\n\n".join(blocks)
