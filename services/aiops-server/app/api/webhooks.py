@@ -10,8 +10,14 @@ from fastapi import APIRouter, Header, HTTPException, Request, status
 from pydantic import BaseModel, Field
 
 from app.agent.prompts import build_system_prompt
-from app.approvals.telegram import ApprovalRecord
+from app.approvals.telegram import ApprovalRecord, TelegramChatReply
+from app.chat.assistant import AssistantChatRequest, AssistantChatResponse
 from app.guardrails.sanitizer import GuardrailViolationError, InputSanitizer
+from app.predictive.monitor import (
+    PredictiveScanReport,
+    PredictiveWarning,
+    TimeSeriesPoint,
+)
 from app.providers.base import InferenceRequest, InferenceResponse, ProviderError
 from app.rag.runbook_rag import RunbookRetrievalResult
 from app.schemas.alert import AlertWebhookPayload
@@ -47,6 +53,45 @@ class RAGSearchPayload(BaseModel):
     service: str | None = None
     domain: str | None = None
     top_k: int = Field(default=2, ge=1, le=5)
+
+
+class PredictiveScanPayload(BaseModel):
+    """Request body for `POST /api/v1/predictive/scan`."""
+
+    lookback_hours: int = Field(default=24, ge=1, le=168)
+    notify_telegram: bool = False
+
+
+class PredictiveAnalyzePayload(BaseModel):
+    """Request body for ad-hoc deterministic series analysis via `POST /api/v1/predictive/analyze`."""
+
+    server_id: str = Field(min_length=1, max_length=128)
+    metric: str = Field(min_length=1, max_length=128)
+    points: list[TimeSeriesPoint] = Field(min_length=1, max_length=2000)
+    baseline_points: list[TimeSeriesPoint | float] | None = None
+    threshold: float = 95.0
+    domain: str = "vm"
+    warn_within_hours: float = Field(default=24.0, gt=0.0, le=720.0)
+    critical_within_hours: float = Field(default=4.0, gt=0.0, le=168.0)
+    z_threshold: float = Field(default=3.0, gt=0.0, le=20.0)
+    min_ratio: float = Field(default=2.2, ge=1.0, le=50.0)
+    min_abs_delta: float = Field(default=10.0, ge=0.0)
+
+
+class PredictiveAnalyzeResponse(BaseModel):
+    """Response payload for `POST /api/v1/predictive/analyze`."""
+
+    server_id: str
+    metric: str
+    warning_count: int
+    warnings: list[PredictiveWarning] = Field(default_factory=list)
+
+
+class RunbookCatalogResponse(BaseModel):
+    """Response payload for `GET /api/v1/runbooks` matching Management Backend & Grafana UI contract."""
+
+    total: int
+    runbooks: list[dict[str, Any]] = Field(default_factory=list)
 
 
 def _get_secret_value(settings: Any, attr_name: str) -> str:
@@ -279,16 +324,119 @@ async def search_rag_runbooks(
         ) from exc
 
 
-@router.post("/integrations/telegram/webhook", response_model=ApprovalRecord)
+@router.post("/assistant/chat", response_model=AssistantChatResponse)
+async def assistant_chat(
+    payload: AssistantChatRequest,
+    request: Request,
+    x_aiops_api_key: str | None = Header(default=None),
+    authorization: str | None = Header(default=None),
+) -> AssistantChatResponse:
+    """Conversational SaSa AI Assistant endpoint backed by Fleet PromQL, PredictiveMonitor, and RAG."""
+    _verify_internal_api_key(request, x_aiops_api_key, authorization)
+    agent = request.app.state.sasa_agent
+    try:
+        return await agent.assistant.chat(
+            payload.message,
+            history=[turn.model_dump() for turn in payload.history],
+            language=payload.language,
+        )
+    except (GuardrailViolationError, ValueError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+
+
+@router.post("/predictive/scan", response_model=PredictiveScanReport)
+async def predictive_fleet_scan(
+    payload: PredictiveScanPayload,
+    request: Request,
+    x_aiops_api_key: str | None = Header(default=None),
+    authorization: str | None = Header(default=None),
+) -> PredictiveScanReport:
+    """Scan fleet AMP time series for exhaustion forecasts and same-hour anomaly spikes."""
+    _verify_internal_api_key(request, x_aiops_api_key, authorization)
+    agent = request.app.state.sasa_agent
+    report = await agent.predictive_monitor.scan_fleet(
+        lookback_hours=payload.lookback_hours,
+    )
+    if payload.notify_telegram and report.warnings:
+        sent_count = 0
+        for warning in report.warnings:
+            receipt = await agent.telegram_service.notify_predictive_warning(warning)
+            if receipt.sent_live:
+                sent_count += 1
+        report = report.model_copy(update={"early_alerts_sent": sent_count})
+    return report
+
+
+@router.post("/predictive/analyze", response_model=PredictiveAnalyzeResponse)
+async def predictive_analyze_series(
+    payload: PredictiveAnalyzePayload,
+    request: Request,
+    x_aiops_api_key: str | None = Header(default=None),
+    authorization: str | None = Header(default=None),
+) -> PredictiveAnalyzeResponse:
+    """Run deterministic exhaustion forecasting and hourly spike detection on supplied points."""
+    _verify_internal_api_key(request, x_aiops_api_key, authorization)
+    agent = request.app.state.sasa_agent
+    try:
+        clean_server = InputSanitizer.inspect_text(payload.server_id, field_name="server_id")
+        clean_metric = InputSanitizer.inspect_text(payload.metric, field_name="metric")
+        clean_domain = InputSanitizer.inspect_text(payload.domain, field_name="domain")
+    except GuardrailViolationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+
+    warnings = agent.predictive_monitor.analyze_series(
+        clean_server,
+        clean_metric,
+        payload.points,
+        baseline_points=payload.baseline_points,
+        threshold=payload.threshold,
+        domain=clean_domain,
+        warn_within_hours=payload.warn_within_hours,
+        critical_within_hours=payload.critical_within_hours,
+        z_threshold=payload.z_threshold,
+        min_ratio=payload.min_ratio,
+        min_abs_delta=payload.min_abs_delta,
+    )
+    return PredictiveAnalyzeResponse(
+        server_id=clean_server,
+        metric=clean_metric,
+        warning_count=len(warnings),
+        warnings=warnings,
+    )
+
+
+@router.get("/runbooks", response_model=RunbookCatalogResponse)
+async def list_runbooks_catalog(
+    request: Request,
+    x_aiops_api_key: str | None = Header(default=None),
+    authorization: str | None = Header(default=None),
+) -> RunbookCatalogResponse:
+    """Return all indexed InfraPulse SRE runbooks with structured prechecks, postchecks, and rollback."""
+    _verify_internal_api_key(request, x_aiops_api_key, authorization)
+    agent = request.app.state.sasa_agent
+    items = agent.rag_pipeline.list_runbooks()
+    return RunbookCatalogResponse(total=len(items), runbooks=items)
+
+
+@router.post("/integrations/telegram/webhook", response_model=ApprovalRecord | TelegramChatReply)
 async def telegram_approval_callback(
     payload: dict[str, Any],
     request: Request,
     x_telegram_bot_api_secret_token: str | None = Header(default=None),
-) -> ApprovalRecord:
-    """Process an administrator Approve/Reject callback from Telegram (`Update` or flat payload)."""
+) -> ApprovalRecord | TelegramChatReply:
+    """Process an authorized Telegram HITL `callback_query` OR interactive Chat `message` update."""
     _verify_telegram_webhook_secret(request, x_telegram_bot_api_secret_token)
     agent = request.app.state.sasa_agent
     try:
+        if isinstance(payload, dict) and "message" in payload and "callback_query" not in payload:
+            return await agent.telegram_service.process_chat_message(payload)
+
         callback_payload = agent.telegram_service.parse_telegram_update(payload)
         record = agent.telegram_service.process_callback(callback_payload)
         if hasattr(agent, "management_client"):
@@ -312,7 +460,7 @@ async def telegram_approval_callback(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=str(exc),
         ) from exc
-    except ValueError as exc:
+    except (GuardrailViolationError, ValueError) as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(exc),

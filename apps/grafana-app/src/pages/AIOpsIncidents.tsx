@@ -15,6 +15,7 @@ import {
 import { api, errorMessage } from '../api/client';
 import type { AiopsIncident } from '../api/types';
 import { LoadState, useAdmin } from '../components/Common';
+import { SaSaAssistantPanel } from '../components/SaSaAssistantPanel';
 import { useResource } from '../hooks/useApi';
 
 type FilterMode = 'all' | 'pending' | 'approved' | 'rejected' | 'firing' | 'resolved';
@@ -419,6 +420,7 @@ export default function AIOpsIncidents() {
   const [selected, setSelected] = useState<AiopsIncident>();
   const [busyId, setBusyId] = useState<string>();
   const [notice, setNotice] = useState<{ severity: 'success' | 'error'; text: string }>();
+  const [assistantOpen, setAssistantOpen] = useState(false);
   const admin = useAdmin();
   const ui = useStyles2(getIncidentStyles);
 
@@ -483,6 +485,12 @@ export default function AIOpsIncidents() {
           Lịch sử sự cố được SaSa AI phân tích RCA &amp; đồng bộ trạng thái duyệt HITL giữa Telegram và Neon Database.
         </p>
         <div className={ui.actions}>
+          <Button
+            variant={assistantOpen ? 'secondary' : 'primary'}
+            onClick={() => setAssistantOpen((prev) => !prev)}
+          >
+            💬 Hỏi SaSa AI
+          </Button>
           <LinkButton variant="secondary" icon="bell" href={alertingHref}>
             Mở Alert Rules
           </LinkButton>
@@ -491,6 +499,8 @@ export default function AIOpsIncidents() {
           </Button>
         </div>
       </div>
+
+      {assistantOpen && <SaSaAssistantPanel onClose={() => setAssistantOpen(false)} />}
 
       <div className={ui.kpiGrid}>
         <div className={ui.kpiCard}>

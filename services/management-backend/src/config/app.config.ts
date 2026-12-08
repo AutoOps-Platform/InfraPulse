@@ -69,6 +69,74 @@ export interface ManagementConfig {
   readonly databaseUrl: string;
   readonly adminTrust: TrustMap;
   readonly internalAiopsToken?: string;
+  readonly aiopsApiBaseUrl: string;
+  readonly aiopsInternalApiKey?: string;
+}
+
+export interface AiopsUpstreamConfig {
+  readonly aiopsApiBaseUrl: string;
+  readonly aiopsInternalApiKey?: string;
+}
+
+function normalizeAiopsBaseUrl(raw: string | undefined): string {
+  const trimmed = raw?.trim() ?? '';
+  if (!trimmed) return '';
+  if (!isSafeText(trimmed, 2048)) throw new Error();
+  const parsed = new URL(trimmed);
+  if (
+    (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
+    parsed.username ||
+    parsed.password ||
+    parsed.search ||
+    parsed.hash
+  ) {
+    throw new Error();
+  }
+  return trimmed.replace(/\/+$/, '');
+}
+
+let cachedAiopsUpstream: AiopsUpstreamConfig | undefined;
+
+export function resolveAiopsUpstreamConfig(
+  env: NodeJS.ProcessEnv = process.env,
+): AiopsUpstreamConfig {
+  if (
+    env === process.env &&
+    cachedAiopsUpstream &&
+    env.AIOPS_API_BASE_URL === undefined &&
+    env.AIOPS_INTERNAL_API_KEY === undefined
+  ) {
+    return cachedAiopsUpstream;
+  }
+
+  let aiopsApiBaseUrl = '';
+  try {
+    aiopsApiBaseUrl = normalizeAiopsBaseUrl(env.AIOPS_API_BASE_URL);
+  } catch {
+    aiopsApiBaseUrl = '';
+  }
+
+  let aiopsInternalApiKey: string | undefined;
+  const directKey = env.AIOPS_INTERNAL_API_KEY?.trim();
+  if (directKey && isSafeText(directKey, 4096)) {
+    aiopsInternalApiKey = directKey;
+  } else if (env.MANAGEMENT_INTERNAL_AIOPS_TOKEN_FILE) {
+    try {
+      const tokenPath = readEnvString(env, 'MANAGEMENT_INTERNAL_AIOPS_TOKEN_FILE');
+      const loaded = readSecretFile(tokenPath);
+      if (loaded) aiopsInternalApiKey = loaded;
+    } catch {
+      /* Fallback below if secret file is unavailable. */
+    }
+  }
+  if (!aiopsInternalApiKey && env === process.env && cachedAiopsUpstream?.aiopsInternalApiKey) {
+    aiopsInternalApiKey = cachedAiopsUpstream.aiopsInternalApiKey;
+  }
+
+  return Object.freeze({
+    aiopsApiBaseUrl,
+    ...(aiopsInternalApiKey ? { aiopsInternalApiKey } : {}),
+  });
 }
 
 const FIXED_AWS_ENV = {
@@ -293,9 +361,24 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ManagementConf
       internalAiopsToken = loaded;
     }
 
+    const aiopsApiBaseUrl = normalizeAiopsBaseUrl(env.AIOPS_API_BASE_URL);
+    let aiopsInternalApiKey: string | undefined = internalAiopsToken;
+    if (env.AIOPS_INTERNAL_API_KEY !== undefined && env.AIOPS_INTERNAL_API_KEY.trim() !== '') {
+      const candidateKey = env.AIOPS_INTERNAL_API_KEY.trim();
+      if (!isSafeText(candidateKey, 4096)) throw new Error();
+      aiopsInternalApiKey = candidateKey;
+    }
+
+    cachedAiopsUpstream = Object.freeze({
+      aiopsApiBaseUrl,
+      ...(aiopsInternalApiKey ? { aiopsInternalApiKey } : {}),
+    });
+
     return Object.freeze({
       ...(aws ? { aws } : {}),
       ...(internalAiopsToken ? { internalAiopsToken } : {}),
+      aiopsApiBaseUrl,
+      ...(aiopsInternalApiKey ? { aiopsInternalApiKey } : {}),
       MANAGEMENT_DATABASE_URL_FILE: databasePath,
       databaseUrl,
       MANAGEMENT_DB_POOL_MAX: readEnvNumber(env, 'MANAGEMENT_DB_POOL_MAX', 10, 1, 64),

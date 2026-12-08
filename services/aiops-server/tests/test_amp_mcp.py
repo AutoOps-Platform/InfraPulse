@@ -668,6 +668,7 @@ async def test_query_logs_schema_and_tool_registry_listing() -> None:
     tools = {t.name: t for t in mcp.list_tools()}
     assert set(tools.keys()) == {
         "query_prometheus",
+        "query_fleet_analytics",
         "get_server_context",
         "get_ssl_target_context",
         "reprobe_ssl_target",

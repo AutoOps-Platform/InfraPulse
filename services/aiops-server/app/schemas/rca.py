@@ -88,6 +88,7 @@ class WebhookProcessingResult(BaseModel):
     notification_message: str = ""
     telegram_receipt: dict[str, Any] | None = None
     executed_action_result: dict[str, Any] | None = None
+    correlation_group: dict[str, Any] | None = None
     alerts_processed: int = 1
     batch_results: list[WebhookProcessingResult] = Field(default_factory=list)
     trace: PipelineTraceMetadata
