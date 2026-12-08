@@ -44,6 +44,7 @@ locals {
       for name, value in local.ecs_management_versions : name => value if value != null
       }, local.aiops_enabled ? {
       MANAGEMENT_INTERNAL_AIOPS_TOKEN_FILE = "/run/secrets/aiops-internal-token"
+      AIOPS_API_BASE_URL                   = "http://${aws_instance.central.private_ip}:8001"
     } : {})
     grafana = {
       AWS_REGION                                = var.aws_region
@@ -177,7 +178,7 @@ locals {
         memory                 = 32
         readonlyRootFilesystem = true
         entryPoint             = ["/bin/sh", "-c"]
-        command                = [file("${path.module}/templates/ecs-secret-init.sh"), "secret-init", role]
+        command                = [replace(file("${path.module}/templates/ecs-secret-init.sh"), "\r\n", "\n"), "secret-init", role]
         secrets                = local.ecs_init_secrets[role]
         mountPoints            = [merge(local.ecs_secret_mount, { readOnly = false })]
         linuxParameters        = { capabilities = { drop = ["ALL"], add = ["CHOWN"] } }

@@ -19,7 +19,7 @@ groups:
           source_system: infrapulse
         annotations:
           summary: "VM host {{ $labels.server_id }} ({{ $labels.platform }}) is down"
-          description: "Prometheus scrape target up == 0 for server {{ $labels.server_id }} (managed_node_id={{ $labels.managed_node_id }}, platform={{ $labels.platform }}) for more than 2 minutes."
+          description: "VM {{ $labels.server_id }} (managed_node_id={{ $labels.managed_node_id }}, platform={{ $labels.platform }}) reported up == 0 or stopped pushing fresh heartbeat metrics to AMP for more than 3 minutes."
         data:
           - refId: A
             relativeTimeRange:
@@ -28,7 +28,7 @@ groups:
             datasourceUid: infrapulse-amp
             model:
               editorMode: code
-              expr: min by (server_id, managed_node_id, platform) (up)
+              expr: (max by (server_id, managed_node_id, platform) (up and ((time() - timestamp(up)) <= 180))) or (0 * max by (server_id, managed_node_id, platform) (last_over_time(up[2h])))
               instant: false
               range: true
               intervalMs: 60000
