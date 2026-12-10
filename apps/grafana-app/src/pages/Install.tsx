@@ -100,7 +100,7 @@ export function VmOnboarding({ server, refreshInventory }: { server?: AwsServer;
         const link = await api.createBootstrapLink(server.id, intent, abort.signal);
         if (!mounted.current) return;
         setBootstrapLink(link);
-        setNotice('One-time install command created (presigned S3 URL valid for 30 minutes). Run it on the target host; no replay is available.');
+        setNotice('One-time install command created (valid for 30 minutes). Run it on the target host; this link can only be used once.');
         await status.refresh();
       } else if (kind === 'download') {
         await downloadBootstrap(server.id, intent, abort.signal);
@@ -170,7 +170,7 @@ export function VmOnboarding({ server, refreshInventory }: { server?: AwsServer;
       <p>Keep the command and file private. Run the saved file only on this intended {server.os} host, as {server.os === 'linux' ? 'root (or sudo)' : 'Administrator in elevated PowerShell under local execution policy'}. Do not share its activation values or clear lifecycle markers to re-register. Remove the file after use.</p>
     </>}
     {visibleLink && <Alert severity="info" title={`One-time install command (link expires ${time(visibleLink.expiresAt)})`}>
-      <p>Copy and run this command on the target {visibleLink.platform} host. The presigned S3 link expires in 30 minutes and S3 Lifecycle automatically removes the file.</p>
+      <p>Copy and run this command on the target {visibleLink.platform} host. The temporary download link expires automatically after 30 minutes.</p>
       <pre className={s.code}>{visibleLink.command}</pre>
       <div className={s.row}>
         <Button size="sm" onClick={() => { void copyCommand(); }}>{copied ? 'Copied!' : 'Copy command'}</Button>
@@ -188,6 +188,6 @@ export function VmOnboarding({ server, refreshInventory }: { server?: AwsServer;
     </details>}
     {failure && <Alert severity="warning" title="Mutation result uncertain — inspect, do not replay">{failure}</Alert>}
     {notice && <Alert severity="info" title="Operation receipt">{notice}</Alert>}
-    <p>A request receipt, downloaded file, SSM registration, configuration result and independent CloudWatch metrics are separate evidence. Alert sync remains required until an operator current-generation receipt.</p>
+    <p>Setup progress, agent registration, configuration status, and live monitoring metrics are tracked independently.</p>
   </>;
 }

@@ -47,16 +47,16 @@ export function LoadState({
   if (loading) {
     return (
       <div role="status">
-        <Spinner /> Loading Management data…
+        <Spinner /> Loading data…
       </div>
     );
   }
   if (error) {
     return (
-      <Alert severity="error" title="Management request failed">
+      <Alert severity="error" title="Unable to load data">
         <p>{error}</p>
         <Button variant="secondary" onClick={retry}>
-          Retry read
+          Retry
         </Button>
       </Alert>
     );
@@ -79,7 +79,7 @@ export function ActionState({ error, notice }: { error?: string; notice?: string
         </Alert>
       )}
       {notice && (
-        <Alert severity="success" title="Management response received">
+        <Alert severity="success" title="Changes saved">
           {notice}
         </Alert>
       )}

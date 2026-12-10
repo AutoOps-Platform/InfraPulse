@@ -149,7 +149,7 @@ export function ServerForm({
         </Field>
         {server && (
           <Alert severity="info" title="OS changes are constrained">
-            Management requires completed, idle AWS retirement before changing OS. Refresh current state after a conflict.
+            Disconnect and retire the active agent on this VM before changing its operating system. Refresh the page if a conflict occurs.
           </Alert>
         )}
         {validation && (

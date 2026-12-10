@@ -477,7 +477,7 @@ function PredictiveWarningCard({ warning }: { warning: PredictiveWarning }) {
 
       <div className={ui.badgeRow}>
         <Badge
-          text={isExhaustion ? 'Exhaustion Forecast' : 'Anomaly Spike'}
+          text={isExhaustion ? 'Dự báo cạn tài nguyên' : 'Biến động bất thường'}
           color={isExhaustion ? 'orange' : 'purple'}
         />
         {warning.eta_hours !== undefined && warning.eta_hours !== null && (
@@ -502,7 +502,7 @@ function PredictiveWarningCard({ warning }: { warning: PredictiveWarning }) {
       {warning.recommended_action_id && (
         <div className={ui.badgeRow}>
           <span className={ui.sectionLabel} style={{ marginBottom: 0 }}>
-            Recommended Action:
+            Đề xuất xử lý:
           </span>
           <span className={`${ui.tag} ${ui.monoVal}`}>{warning.recommended_action_id}</span>
         </div>
@@ -550,9 +550,9 @@ function AgentReasoningCollapsible({
                   <div className={ui.badgeRow}>
                     <span className={ui.tag}>Bước {s.step}</span>
                     {s.kind === 'tool_call' ? (
-                      <Badge text={`Tool: ${s.tool_name ?? 'unknown'}`} color="blue" />
+                      <Badge text={`Kiểm tra: ${s.tool_name ?? 'unknown'}`} color="blue" />
                     ) : (
-                      <Badge text="Reasoning" color="purple" />
+                      <Badge text="Suy luận" color="purple" />
                     )}
                     <Badge text={s.status} color={statusColor} />
                   </div>
@@ -573,7 +573,7 @@ function AgentReasoningCollapsible({
           {steps.every((s) => s.kind !== 'thought') && reasoningSummary && (
             <div className={ui.reasoningStep}>
               <div className={ui.badgeRow}>
-                <Badge text="Chain of Thought" color="purple" />
+                <Badge text="Tóm tắt suy luận" color="purple" />
               </div>
               <p className={ui.reasoningThought}>{reasoningSummary}</p>
             </div>
@@ -594,7 +594,7 @@ function PromqlCollapsible({ queries }: { queries: string[] }) {
     <div>
       <button type="button" className={ui.promqlToggle} onClick={() => setExpanded((prev) => !prev)}>
         <span>{expanded ? '▾' : '▸'}</span>
-        <span>PromQL đã thực thi ({queries.length})</span>
+        <span>Chi tiết truy vấn kỹ thuật ({queries.length})</span>
       </button>
       {expanded && (
         <div className={ui.promqlList}>
@@ -795,7 +795,7 @@ export function SaSaAssistantPanel({ onClose, fullPage = false }: SaSaAssistantP
           <div>
             <h3 className={ui.brandTitle}>SaSa AI Assistant</h3>
             <span className={ui.brandSub}>
-              Hỏi đáp metrics AMP bằng tiếng Việt/Anh, quét dự báo cạn kiệt tài nguyên &amp; tra cứu Runbooks.
+              Hỏi đáp tình trạng hệ thống bằng tiếng Việt/Anh, dự báo sớm nguy cơ quá tải &amp; tra cứu hướng dẫn xử lý sự cố.
             </span>
           </div>
         </div>
@@ -893,7 +893,7 @@ export function SaSaAssistantPanel({ onClose, fullPage = false }: SaSaAssistantP
                             <Badge text={msg.response.detected_intent} color="blue" />
                             {msg.response.window && <span className={ui.tag}>Window: {msg.response.window}</span>}
                             <span className={ui.tag}>
-                              {msg.response.provider}/{msg.response.model} • {msg.response.latency_ms}ms
+                              Phản hồi: {msg.response.latency_ms}ms
                             </span>
                             {msg.response.degraded && <Badge text="Degraded" color="orange" />}
                           </div>
@@ -902,7 +902,7 @@ export function SaSaAssistantPanel({ onClose, fullPage = false }: SaSaAssistantP
 
                           {(msg.response.data_points?.length ?? 0) > 0 && (
                             <div>
-                              <div className={ui.sectionLabel}>Dữ liệu truy vấn (Data Points)</div>
+                              <div className={ui.sectionLabel}>Số liệu hệ thống</div>
                               <table className={ui.miniTable}>
                                 <thead>
                                   <tr>
@@ -927,7 +927,7 @@ export function SaSaAssistantPanel({ onClose, fullPage = false }: SaSaAssistantP
 
                           {(msg.response.runbook_citations?.length ?? 0) > 0 && (
                             <div>
-                              <div className={ui.sectionLabel}>Trích dẫn Runbook (RAG Citations)</div>
+                              <div className={ui.sectionLabel}>Hướng dẫn tham khảo</div>
                               <div className={ui.citationGrid}>
                                 {msg.response.runbook_citations.map((cite) => (
                                   <div key={cite.chunk_id} className={ui.citationCard}>
@@ -985,8 +985,8 @@ export function SaSaAssistantPanel({ onClose, fullPage = false }: SaSaAssistantP
               <div className={ui.metaRow} role="status">
                 <Spinner />{' '}
                 {reasoningMode
-                  ? 'SaSa AI (DeepSeek Reasoner) đang suy luận sâu & gọi công cụ…'
-                  : 'SaSa AI đang suy luận & truy vấn công cụ read-only…'}
+                  ? 'Trợ lý AI đang phân tích chuyên sâu và kiểm tra dữ liệu…'
+                  : 'Trợ lý AI đang kiểm tra dữ liệu hệ thống…'}
               </div>
             )}
           </div>
@@ -1007,7 +1007,7 @@ export function SaSaAssistantPanel({ onClose, fullPage = false }: SaSaAssistantP
               className={`${ui.reasoningToggleBtn} ${reasoningMode ? ui.reasoningToggleActive : ''}`}
               aria-pressed={reasoningMode}
               disabled={chatLoading}
-              title="Bật để dùng deepseek-reasoner suy luận sâu (chậm hơn một chút); mặc định dùng deepseek-chat gọi tool nhanh."
+              title="Bật chế độ suy luận sâu để phân tích kỹ hơn các sự cố phức tạp (thời gian phản hồi có thể lâu hơn một chút)."
               onClick={() => setReasoningMode((prev) => !prev)}
             >
               {reasoningMode ? 'Suy luận sâu: BẬT' : 'Suy luận sâu'}
@@ -1039,7 +1039,7 @@ export function SaSaAssistantPanel({ onClose, fullPage = false }: SaSaAssistantP
         <div className={`${ui.body} ${fullPage ? ui.bodyScrollable : ''}`}>
           <div className={ui.toolbar}>
             <div className={ui.brandSub}>
-              Phân tích xu hướng tăng tuyến tính (ETA cạn RAM/Disk) &amp; bất thường Z-score (CPU/Network) toàn fleet trong 24 giờ gần nhất.
+              Phát hiện sớm nguy cơ đầy RAM/ổ đĩa và biến động bất thường về CPU/mạng trên toàn bộ máy chủ trong 24 giờ gần nhất.
             </div>
             <Button variant="primary" icon="sync" disabled={scanLoading} onClick={() => void runPredictiveScan()}>
               Quét dự báo 24h (Predictive Scan)
@@ -1054,7 +1054,7 @@ export function SaSaAssistantPanel({ onClose, fullPage = false }: SaSaAssistantP
 
           {scanLoading && (
             <div className={ui.metaRow} role="status">
-              <Spinner /> Đang quét dữ liệu chuỗi thời gian 24h từ AMP…
+              <Spinner /> Đang phân tích xu hướng tài nguyên 24 giờ gần nhất…
             </div>
           )}
 

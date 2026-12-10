@@ -285,19 +285,19 @@ function IncidentDetailModal({
             <SeverityBadge severity={incident.severity} />
             <ApprovalBadge status={incident.approvalStatus} />
             <Badge
-              text={incident.alertStatus === 'resolved' ? 'Resolved' : 'Firing'}
+              text={incident.alertStatus === 'resolved' ? 'Đã khắc phục' : 'Đang xảy ra'}
               color={incident.alertStatus === 'resolved' ? 'green' : 'red'}
             />
           </div>
         </div>
         <div>
-          <div className={ui.subText}>AI Model / Độ tin cậy</div>
+          <div className={ui.subText}>Độ tin cậy phân tích</div>
           <div className={ui.primaryText}>
-            {incident.llmProvider}/{incident.llmModel} ({Math.round(incident.confidence * 100)}%)
+            {Math.round(incident.confidence * 100)}%
           </div>
         </div>
         <div>
-          <div className={ui.subText}>Approval ID / Hành động đề xuất</div>
+          <div className={ui.subText}>Mã phê duyệt / Hành động đề xuất</div>
           <div className={ui.monoSub}>
             {incident.approvalId ?? '—'} • {incident.recommendedActionId ?? 'manual-review'}
           </div>
@@ -312,20 +312,20 @@ function IncidentDetailModal({
             {incident.decidedBy
               ? `${incident.decidedBy} (${formatDateTime(incident.decidedAt)})`
               : incident.resolvedAt
-                ? `Resolved ${formatDateTime(incident.resolvedAt)}`
+                ? `Đã khắc phục ${formatDateTime(incident.resolvedAt)}`
                 : 'Chưa có'}
           </div>
         </div>
       </div>
 
       <div className={ui.detailSection}>
-        <h4>Tóm tắt RCA (Summary)</h4>
+        <h4>Tóm tắt sự cố</h4>
         <p>{incident.summary}</p>
       </div>
 
       {incident.understanding && (
         <div className={ui.detailSection}>
-          <h4>Phân tích chi tiết (Understanding)</h4>
+          <h4>Phân tích chi tiết</h4>
           <p>{incident.understanding}</p>
         </div>
       )}
@@ -343,7 +343,7 @@ function IncidentDetailModal({
 
       {incident.proposedResolution && (
         <div className={ui.detailSection}>
-          <h4>Đề xuất xử lý (Proposed Resolution)</h4>
+          <h4>Đề xuất xử lý</h4>
           <p>{incident.proposedResolution}</p>
         </div>
       )}
@@ -357,7 +357,7 @@ function IncidentDetailModal({
 
       {incident.evidence.length > 0 && (
         <div className={ui.detailSection}>
-          <h4>Bằng chứng thu thập</h4>
+          <h4>Dữ liệu đối chiếu</h4>
           <ul>
             {incident.evidence.map((e, idx) => (
               <li key={idx}>{e}</li>
@@ -368,7 +368,7 @@ function IncidentDetailModal({
 
       {incident.mcpTools.length > 0 && (
         <div className={ui.detailSection}>
-          <h4>Công cụ MCP đã dùng</h4>
+          <h4>Bước kiểm tra tự động</h4>
           <div className={ui.toolList}>
             {incident.mcpTools.map((tool, idx) => (
               <span key={idx} className={ui.domainTag}>
@@ -380,8 +380,8 @@ function IncidentDetailModal({
       )}
 
       {admin && incident.approvalStatus === 'pending' && (
-        <Alert severity="info" title="Chế độ lưu quyết định HITL">
-          Bấm Phê duyệt hoặc Từ chối sẽ lưu trạng thái vào Neon Database (chưa tự động chạy lệnh xuống VM).
+        <Alert severity="info" title="Lưu ý khi phê duyệt">
+          Thao tác Phê duyệt hoặc Từ chối sẽ cập nhật trạng thái xử lý và đồng bộ với Telegram (hệ thống không tự ý chạy lệnh can thiệp xuống máy chủ).
         </Alert>
       )}
 
@@ -460,8 +460,8 @@ export default function AIOpsIncidents() {
         severity: 'success',
         text:
           decision === 'approved'
-            ? `Đã lưu phê duyệt (APPROVED) vào DB cho ${updated.alertName} (${updated.approvalId ?? updated.id}).`
-            : `Đã lưu từ chối (REJECTED) vào DB cho ${updated.alertName} (${updated.approvalId ?? updated.id}).`,
+            ? `Đã lưu phê duyệt cho sự cố ${updated.alertName}.`
+            : `Đã lưu từ chối cho sự cố ${updated.alertName}.`,
       });
       if (selected?.id === updated.id) {
         setSelected(updated);
@@ -481,14 +481,14 @@ export default function AIOpsIncidents() {
     <>
       <div className={ui.header}>
         <p className={ui.subtitle}>
-          Lịch sử sự cố được SaSa AI phân tích RCA &amp; đồng bộ trạng thái duyệt HITL giữa Telegram và Neon Database.
+          Lịch sử sự cố được trợ lý AI tự động phân tích nguyên nhân và đồng bộ trạng thái phê duyệt với Telegram.
         </p>
         <div className={ui.actions}>
           <LinkButton variant="primary" href={assistantHref}>
             💬 Mở SaSa AI Assistant
           </LinkButton>
           <LinkButton variant="secondary" icon="bell" href={alertingHref}>
-            Mở Alert Rules
+            Quy tắc cảnh báo
           </LinkButton>
           <Button variant="secondary" icon="sync" onClick={list.retry} disabled={list.loading}>
             Làm mới
@@ -504,19 +504,19 @@ export default function AIOpsIncidents() {
           </span>
         </div>
         <div className={ui.kpiCard}>
-          <span className={ui.kpiLabel}>Chờ duyệt (HITL)</span>
+          <span className={ui.kpiLabel}>Chờ phê duyệt</span>
           <span className={ui.kpiValue} style={{ color: summary.pending > 0 ? '#FF9830' : '#73BF69' }}>
             {summary.pending}
           </span>
         </div>
         <div className={ui.kpiCard}>
-          <span className={ui.kpiLabel}>Đang Firing</span>
+          <span className={ui.kpiLabel}>Đang xảy ra</span>
           <span className={ui.kpiValue} style={{ color: summary.firing > 0 ? '#F2495C' : '#73BF69' }}>
             {summary.firing}
           </span>
         </div>
         <div className={ui.kpiCard}>
-          <span className={ui.kpiLabel}>Đã duyệt / Resolved</span>
+          <span className={ui.kpiLabel}>Đã duyệt / Đã xử lý</span>
           <span className={ui.kpiValue} style={{ color: '#73BF69' }}>
             {summary.approved} / {summary.resolved}
           </span>
@@ -526,7 +526,7 @@ export default function AIOpsIncidents() {
       {notice && (
         <Alert
           severity={notice.severity}
-          title={notice.severity === 'success' ? 'Đã cập nhật DB' : 'Lỗi thao tác'}
+          title={notice.severity === 'success' ? 'Đã cập nhật' : 'Lỗi thao tác'}
           onRemove={() => setNotice(undefined)}
         >
           {notice.text}
@@ -536,8 +536,8 @@ export default function AIOpsIncidents() {
       <div className={ui.toolbar}>
         <div className={ui.searchWrap}>
           <Input
-            aria-label="Tìm kiếm sự cố AIOps"
-            placeholder="Tìm theo tên alert, target, server, RCA hoặc approval ID…"
+            aria-label="Tìm kiếm sự cố"
+            placeholder="Tìm theo tên cảnh báo, đối tượng, máy chủ hoặc mã phê duyệt…"
             value={search}
             onChange={(e) => setSearch(e.currentTarget.value)}
           />
@@ -549,8 +549,8 @@ export default function AIOpsIncidents() {
               ['pending', `Chờ duyệt (${summary.pending})`],
               ['approved', `Đã duyệt (${summary.approved})`],
               ['rejected', `Từ chối (${summary.rejected})`],
-              ['firing', `Firing (${summary.firing})`],
-              ['resolved', `Resolved (${summary.resolved})`],
+              ['firing', `Đang xảy ra (${summary.firing})`],
+              ['resolved', `Đã khắc phục (${summary.resolved})`],
             ] as Array<[FilterMode, string]>
           ).map(([mode, label]) => (
             <button
@@ -609,10 +609,10 @@ export default function AIOpsIncidents() {
                     <ApprovalBadge status={item.approvalStatus} />
                     <div className={ui.subText}>
                       {item.alertStatus === 'resolved'
-                        ? '🟢 Resolved'
+                        ? '🟢 Đã khắc phục'
                         : item.decidedBy
                           ? item.decidedBy
-                          : '🔴 Firing'}
+                          : '🔴 Đang xảy ra'}
                     </div>
                   </td>
                   <td>
@@ -620,15 +620,15 @@ export default function AIOpsIncidents() {
                       {item.summary}
                     </div>
                     <div className={ui.subText} title={item.createdAt}>
-                      {item.llmModel} • {formatRelative(item.createdAt)}
+                      {formatRelative(item.createdAt)}
                     </div>
                   </td>
                   <td className={ui.rightCol}>
                     <div className={ui.rowActions}>
                       <IconButton
                         name="eye"
-                        aria-label={`Xem RCA ${item.alertName}`}
-                        tooltip="Xem chi tiết RCA"
+                        aria-label={`Xem chi tiết ${item.alertName}`}
+                        tooltip="Xem chi tiết phân tích"
                         onClick={() => setSelected(item)}
                       />
                       {admin && item.approvalStatus === 'pending' && (
@@ -636,7 +636,7 @@ export default function AIOpsIncidents() {
                           <IconButton
                             name="check"
                             aria-label={`Duyệt ${item.alertName}`}
-                            tooltip="Phê duyệt (lưu DB)"
+                            tooltip="Phê duyệt"
                             disabled={busyId === item.id}
                             onClick={() => void handleDecide(item, 'approved')}
                           />
@@ -644,7 +644,7 @@ export default function AIOpsIncidents() {
                             name="times"
                             variant="destructive"
                             aria-label={`Từ chối ${item.alertName}`}
-                            tooltip="Từ chối (lưu DB)"
+                            tooltip="Từ chối"
                             disabled={busyId === item.id}
                             onClick={() => void handleDecide(item, 'rejected')}
                           />

@@ -296,12 +296,12 @@ function AddSslTargetModal({ onClose, onSaved }: { onClose: () => void; onSaved:
     >
       <form className={s.form} onSubmit={submit}>
         <Field
-          label="Domain hoặc URL HTTPS"
-          description="Nhập trực tiếp URL (vd: https://infrapulse.hacmieu.com) hoặc domain (vd: github.com)."
+          label="Tên miền hoặc địa chỉ HTTPS"
+          description="Nhập trực tiếp địa chỉ web (vd: https://infrapulse.hacmieu.com) hoặc tên miền (vd: github.com)."
           required
         >
           <Input
-            aria-label="Domain hoặc URL HTTPS"
+            aria-label="Tên miền hoặc địa chỉ HTTPS"
             placeholder="https://infrapulse.hacmieu.com"
             value={endpoint}
             required
@@ -309,7 +309,7 @@ function AddSslTargetModal({ onClose, onSaved }: { onClose: () => void; onSaved:
             onChange={(e) => setEndpoint(e.currentTarget.value)}
           />
         </Field>
-        <Field label="Tên hiển thị" description="Để trống sẽ tự lấy theo tên domain.">
+        <Field label="Tên hiển thị" description="Để trống sẽ tự lấy theo tên miền.">
           <Input
             aria-label="Tên hiển thị"
             placeholder="InfraPulse Web"
@@ -319,17 +319,17 @@ function AddSslTargetModal({ onClose, onSaved }: { onClose: () => void; onSaved:
           />
         </Field>
         <div className={s.row}>
-          <Field label="Port">
+          <Field label="Cổng (Port)">
             <Input
-              aria-label="Port"
+              aria-label="Cổng"
               value={portText}
               maxLength={5}
               onChange={(e) => setPortText(e.currentTarget.value)}
             />
           </Field>
-          <Field label="Nhóm (Group)">
+          <Field label="Nhóm quản lý">
             <Input
-              aria-label="Nhóm"
+              aria-label="Nhóm quản lý"
               placeholder="Production"
               value={group}
               maxLength={64}
@@ -440,7 +440,7 @@ export default function SslTargets() {
     <>
       <div className={ui.header}>
         <p className={ui.subtitle}>
-          Theo dõi TLS định kỳ 60 giây cho endpoint HTTPS bên ngoài • Chứng chỉ local trên VM tự quét bởi Grafana Alloy.
+          Theo dõi thời hạn chứng chỉ SSL/TLS định kỳ mỗi 60 giây cho website/API bên ngoài và chứng chỉ nội bộ trên máy chủ.
         </p>
         <div className={ui.actions}>
           {sslDash && (
@@ -461,7 +461,7 @@ export default function SslTargets() {
 
       <div className={ui.kpiGrid}>
         <div className={ui.kpiCard}>
-          <span className={ui.kpiLabel}>Tổng Endpoint</span>
+          <span className={ui.kpiLabel}>Tổng địa chỉ</span>
           <span className={ui.kpiValue} style={{ color: '#5794F2' }}>
             {stats.total}
           </span>
@@ -500,7 +500,7 @@ export default function SslTargets() {
         <div className={ui.searchWrap}>
           <Input
             aria-label="Tìm kiếm chứng chỉ SSL"
-            placeholder="Tìm theo tên, domain, CN hoặc Issuer…"
+            placeholder="Tìm theo tên, tên miền hoặc đơn vị cấp phát…"
             value={search}
             onChange={(e) => setSearch(e.currentTarget.value)}
           />
@@ -539,9 +539,9 @@ export default function SslTargets() {
             </colgroup>
             <thead>
               <tr>
-                <th scope="col">Endpoint</th>
+                <th scope="col">Địa chỉ</th>
                 <th scope="col">Nhóm</th>
-                <th scope="col">Chứng chỉ (CN / Issuer)</th>
+                <th scope="col">Chứng chỉ (Tên miền / Đơn vị cấp)</th>
                 <th scope="col">Trạng thái</th>
                 <th scope="col">Hết hạn</th>
                 <th scope="col" className={ui.rightCol}>
@@ -626,7 +626,7 @@ export default function SslTargets() {
       {deleteTarget && admin && (
         <Confirm
           title={`Xóa chứng chỉ "${deleteTarget.name}" (${deleteTarget.host}:${deleteTarget.port})?`}
-          warning="Hệ thống sẽ ngừng kiểm tra TLS cho endpoint này và ngừng gửi metric lên AMP."
+          warning="Hệ thống sẽ ngừng kiểm tra chứng chỉ và ngừng gửi cảnh báo cho địa chỉ này."
           operation={() => api.deleteSslTarget(deleteTarget.id)}
           onDone={list.retry}
           onClose={() => setDeleteTarget(undefined)}

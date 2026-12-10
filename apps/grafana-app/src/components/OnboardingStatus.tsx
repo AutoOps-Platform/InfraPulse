@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, Button } from '@grafana/ui';
+import { Alert } from '@grafana/ui';
 import { api, errorMessage } from '../api/client';
 import type { ConfigurationObservation, OnboardingErrorCode, OnboardingProgress } from '../api/types';
 import { time } from './Common';
@@ -33,20 +33,20 @@ export function OnboardingStatus({ progress: p, configuration, unavailable = fal
   const synced = !unavailable && alertSyncCurrent(p);
   if (compact) return <span>{p.state} / {p.stage} · Metrics {health} · {synced ? 'Alert receipt current' : 'Alert sync required'}</span>;
   return (
-    <section aria-label="AWS onboarding status">
+    <section aria-label="Server onboarding status">
       <h2>Onboarding: {p.state}</h2>
       <p>Stage: {p.stage} · Generation: {p.generation} · Binding: {p.bindingState ?? 'None'}</p>
       <p>Activation expiry: {observedTime(p.expiresAt)} · Next backend work: {observedTime(p.nextRunAt)}</p>
       <p>Onboarding availability: {p.availability.available ? 'Release ready for this OS' : 'release_missing — bootstrap/retry disabled'}</p>
       <dl>
         <dt>Observed hostname / IP</dt><dd>{observed(p.agent.hostname)} / {observed(p.agent.ipAddress)}</dd>
-        <dt>Observed OS version / mi-ID</dt><dd>{observed(p.agent.osVersion)} / {observed(p.agent.nodeId)}</dd>
-        <dt>SSM status / agent version / last ping</dt><dd>{observed(p.agent.ssmStatus)} / {observed(p.agent.ssmAgentVersion)} / {observedTime(p.agent.ssmLastPingAt)}</dd>
-        <dt>Metrics agent (Alloy) / service</dt><dd>{observed(p.agent.cloudWatchVersion)} / {observed(p.agent.cloudWatchServiceState)}</dd>
+        <dt>Observed OS version / Agent ID</dt><dd>{observed(p.agent.osVersion)} / {observed(p.agent.nodeId)}</dd>
+        <dt>Agent status / version / last ping</dt><dd>{observed(p.agent.ssmStatus)} / {observed(p.agent.ssmAgentVersion)} / {observedTime(p.agent.ssmLastPingAt)}</dd>
+        <dt>Metrics collector / service</dt><dd>{observed(p.agent.cloudWatchVersion)} / {observed(p.agent.cloudWatchServiceState)}</dd>
         <dt>Metadata observed at</dt><dd>{observedTime(p.agent.observedAt)}</dd>
         <dt>Configuration revision</dt><dd>{observed(configuration?.version ?? null)}</dd>
-        <dt>AWS command status</dt><dd>{observed(configuration?.status ?? null)}</dd>
-        <dt>Command requested / started / finished</dt><dd>{observedTime(configuration?.requestedAt ?? null)} / {observedTime(configuration?.startedAt ?? null)} / {observedTime(configuration?.finishedAt ?? null)}</dd>
+        <dt>Remote setup status</dt><dd>{observed(configuration?.status ?? null)}</dd>
+        <dt>Setup requested / started / finished</dt><dd>{observedTime(configuration?.requestedAt ?? null)} / {observedTime(configuration?.startedAt ?? null)} / {observedTime(configuration?.finishedAt ?? null)}</dd>
       </dl>
       {p.errorCode && <Alert severity="warning" title={p.errorCode}>{reasons[p.errorCode]}</Alert>}
       {(p.stage === 'CleanupRequired' || p.bindingState === 'CleanupRequired') && <Alert severity="warning" title="CleanupRequired — slot reserved">No cleanup receipt is asserted here. An operator must investigate the protected lifecycle; this page cannot clear markers or mark cleanup complete.</Alert>}
@@ -149,14 +149,4 @@ export function useOnboardingProgress(serverId: string | undefined) {
   const refresh = useCallback(() => readRef.current(true), []);
   const accept = useCallback((p: OnboardingProgress) => acceptRef.current(p), []);
   return { progress, error, reading, pollState, refresh, accept };
-}
-export function OnboardingReadView({ serverId }: { serverId: string }) {
-  const status = useOnboardingProgress(serverId);
-  return <>
-    <Button variant="secondary" disabled={status.reading} onClick={() => { void status.refresh(); }}>Refresh persisted progress (GET)</Button>
-    <p>{status.pollState}</p>
-    {status.reading && <p>Reading persisted progress…</p>}
-    {status.error && <Alert severity="error" title="Progress unavailable — metrics Unknown">{status.error}</Alert>}
-    {status.progress && <OnboardingStatus progress={status.progress} unavailable={Boolean(status.error)} />}
-  </>;
 }

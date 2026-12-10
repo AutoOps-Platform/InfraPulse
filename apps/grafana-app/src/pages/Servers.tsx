@@ -59,12 +59,12 @@ export function ServerDetail({
         </details>}
         {archive && admin && <Confirm
           title="Archive VM permanently?"
-          warning="Archive is not AWS decommission. Management rejects unresolved AWS ownership, including CleanupRequired. Finish decommission and inspect its persisted receipt first. Inventory, lifecycle history and audit remain; there is no restore UI."
+          warning="Archiving removes this VM from active lists after it has been disconnected. Historical records and audit logs remain preserved; archived VMs cannot be restored from the UI."
           operation={() => api.archiveServer(id)} onDone={refresh} onClose={() => setArchive(false)}
         />}
         {remove && admin && <Confirm
           title={`Delete VM "${detail.data.name}" permanently?`}
-          warning="This permanently deletes the VM from InfraPulse inventory and onboarding history, frees its capacity slot, and attempts to deregister its AWS SSM managed node if still present. Historical audit logs remain. This action cannot be undone."
+          warning="This permanently deletes the VM from inventory and setup history, frees its capacity slot, and disconnects its remote agent if still active. Historical audit logs remain. This action cannot be undone."
           operation={() => api.deleteServer(id)} onDone={() => { onDeleted?.(); }} onClose={() => setRemove(false)}
         />}
     </>}
@@ -102,7 +102,7 @@ export default function Servers() {
     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
       <div>
         <h1>VMs</h1>
-        <p>Manage VM inventory and onboarding. Open a VM to view its current setup progress.</p>
+        <p>Manage monitored servers and setup status. Open a VM to view details or install the monitoring agent.</p>
       </div>
       <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
         {fleet && <LinkButton variant="secondary" href={fleet}>Fleet dashboard</LinkButton>}
@@ -123,7 +123,7 @@ export default function Servers() {
       {admin && <Button onClick={() => setCreate(true)}>Add VM</Button>}
     </div>
     <LoadState {...list} empty={list.data?.items.length === 0}>
-      <Table caption="AWS Server inventory — onboarding, metrics and alert sync are independent" headings={['Name', 'Server ID', 'OS / environment', 'Onboarding / health / alert sync', 'Archived', 'Actions']}>
+      <Table caption="Monitored servers — setup progress, health status, and alert synchronization" headings={['Name', 'Server ID', 'OS / environment', 'Onboarding / health / alert sync', 'Archived', 'Actions']}>
         {list.data?.items.map((server) => <tr key={server.id}>
           <td>{server.name}</td><td>{server.id}</td><td>{server.os} / {server.environment}</td>
           <td><OnboardingStatus progress={server.onboarding} compact /></td>
@@ -142,7 +142,7 @@ export default function Servers() {
     {settingsOpen && admin && <AiopsSettingsModal onClose={() => setSettingsOpen(false)} />}
     {deleteTarget && admin && <Confirm
       title={`Delete VM "${deleteTarget.name}" permanently?`}
-      warning="This permanently deletes the VM from InfraPulse inventory and onboarding history, frees its capacity slot, and attempts to deregister its AWS SSM managed node if still present. Historical audit logs remain. This action cannot be undone."
+      warning="This permanently deletes the VM from inventory and setup history, frees its capacity slot, and disconnects its remote agent if still active. Historical audit logs remain. This action cannot be undone."
       operation={() => api.deleteServer(deleteTarget.id)}
       onDone={list.retry}
       onClose={() => setDeleteTarget(undefined)}

@@ -7,7 +7,7 @@
   "executable": "gpx_infrapulse",
   "autoEnabled": false,
   "info": {
-    "description": "AWS inventory, onboarding and independent monitoring health backed by the InfraPulse Management API",
+    "description": "Multi-server monitoring, SSL certificate tracking, incident management, and AI operations assistant",
     "author": { "name": "InfraPulse" },
     "keywords": ["infrapulse", "aws", "infrastructure", "management"],
     "logos": { "small": "img/logo.svg", "large": "img/logo.svg" },
