@@ -1,7 +1,6 @@
 import { config } from '@grafana/runtime';
 
 export const PLUGIN_ID = 'infrapulse-infrapulse-app';
-export const appPath = (page = '') => `${config.appSubUrl}/a/${PLUGIN_ID}${page ? `/${page}` : ''}`;
 export const isUuid = (value: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value);
 
 export function selectedVm(search: string): string | undefined {

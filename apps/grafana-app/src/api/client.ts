@@ -31,7 +31,7 @@ import {
 } from './types';
 
 import { PLUGIN_ID, isUuid } from './vm-routes';
-export { PLUGIN_ID, appPath, isUuid } from './vm-routes';
+export { PLUGIN_ID, isUuid } from './vm-routes';
 export const resourcePath = (target: string) => `${config.appSubUrl}/api/plugins/${PLUGIN_ID}/resources/${target}`;
 const id = (value: string) => {
   if (!isUuid(value)) {
@@ -192,8 +192,6 @@ export const api = {
   deleteSslTarget: (targetId: string) => request<void>(`api/v1/ssl-targets/${id(targetId)}`, 'DELETE'),
   aiopsIncidents: (filters?: Filters, signal?: AbortSignal) =>
     request<AiopsIncidentListResponse>(`api/v1/aiops/incidents${query(filters)}`, 'GET', undefined, signal),
-  aiopsIncident: (incidentId: string, signal?: AbortSignal) =>
-    request<AiopsIncident>(`api/v1/aiops/incidents/${id(incidentId)}`, 'GET', undefined, signal),
   decideAiopsIncident: (incidentId: string, decision: 'approved' | 'rejected') =>
     request<AiopsIncident>(`api/v1/aiops/incidents/${id(incidentId)}/decision`, 'POST', { decision }),
   aiopsChat: (input: AIOpsChatRequest, signal?: AbortSignal) =>

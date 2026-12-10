@@ -8,8 +8,6 @@ Supports:
    - `lightweight` -> `DEEPSEEK_LIGHTWEIGHT_MODEL` (default `deepseek-chat`)
    - `standard` -> `DEEPSEEK_MODEL`
    - `reasoning` -> `DEEPSEEK_REASONING_MODEL` (default `deepseek-reasoner`)
-3. Optional PydanticAI model construction (`build_pydantic_ai_model`) preserving
-   full compatibility with `services/aiops-server/agent.py`.
 """
 
 from __future__ import annotations
@@ -107,37 +105,6 @@ class DeepSeekProvider(BaseLLMProvider):
             # Ollama local OpenAI-compatible endpoint accepts a non-secret placeholder bearer
             headers["Authorization"] = "Bearer ollama"
         return headers
-
-    def build_pydantic_ai_model(self) -> Any:
-        """Build a `pydantic_ai` model instance for either Ollama local or DeepSeek API."""
-        try:
-            from pydantic_ai.models.ollama import OllamaModel
-            from pydantic_ai.providers.ollama import OllamaProvider
-        except ImportError as exc:  # pragma: no cover
-            raise ProviderError("pydantic_ai is not installed in the current environment.") from exc
-
-        if self.backend_mode == "ollama":
-            return OllamaModel(
-                self.model_name,
-                provider=OllamaProvider(base_url=self.base_url),
-            )
-
-        try:
-            from pydantic_ai.models.openai import OpenAIModel
-            from pydantic_ai.providers.openai import OpenAIProvider
-
-            api_key = self.settings.DEEPSEEK_API_KEY.get_secret_value().strip()
-            if not api_key:
-                raise ProviderError("DEEPSEEK_API_KEY is required to build DeepSeek API model.")
-            return OpenAIModel(
-                self.model_name,
-                provider=OpenAIProvider(base_url=self.base_url, api_key=api_key),
-            )
-        except ImportError:
-            return OllamaModel(
-                self.model_name,
-                provider=OllamaProvider(base_url=self.base_url),
-            )
 
     async def generate(
         self,

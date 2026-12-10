@@ -8,15 +8,9 @@
 !services/management-backend/tsconfig.json
 !services/management-backend/tsconfig.build.json
 !services/management-backend/prisma.config.ts
-!services/management-backend/prisma.push.config.ts
 !services/management-backend/prisma/
 !services/management-backend/src/
-!services/management-backend/scripts/prepare-owned-db.ts
-!services/management-backend/scripts/bootstrap-db.ts
-!services/management-backend/scripts/migrate-db.ts
-!services/management-backend/scripts/push-db.ts
 !services/management-backend/scripts/seed-db.ts
-!services/management-backend/scripts/sync-grafana-alerts.ts
 
 !services/aiops-server/app/
 !services/aiops-server/runbooks/
@@ -43,7 +37,6 @@
 !deploy/scripts/build-inputs.mjs
 !deploy/agent-release.json
 !observability/grafana/provisioning/datasources/amp.yml
-!observability/grafana/provisioning/datasources/cloudwatch.yml
 !observability/grafana/provisioning/dashboards/providers.yml
 !observability/grafana/provisioning/alerting/
 !agents/ssm/templates/bootstrap.sh.tpl
