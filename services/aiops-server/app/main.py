@@ -11,6 +11,7 @@ from app.agent.sasa_agent import SaSaAgent
 from app.api.health import router as health_router
 from app.api.webhooks import router as webhooks_router
 from app.config import AIOpsSettings
+from app.integrations.ssm_settings import load_runtime_overrides_from_ssm
 
 
 def create_app(
@@ -24,6 +25,13 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        ssm_overrides = await load_runtime_overrides_from_ssm(agent.settings)
+        if ssm_overrides:
+            try:
+                agent.apply_runtime_settings(ssm_overrides)
+                _app.state.settings = agent.settings
+            except ValueError:
+                pass
         if (
             bool(getattr(agent.settings, "TELEGRAM_POLLING_ENABLED", False))
             and agent.telegram_service.is_bot_configured

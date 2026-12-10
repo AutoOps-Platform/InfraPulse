@@ -69,6 +69,7 @@ class SaSaAgent:
         assistant: SaSaAssistant | None = None,
     ) -> None:
         self.settings = settings or AIOpsSettings.from_env()
+        self._uses_default_provider = llm_provider is None
         self.llm_provider = llm_provider or self._create_default_provider()
         self.jev_client = jev_client or JevDecisionClient(self.settings)
         self.policy_gate = policy_gate or DeterministicPolicyGate()
@@ -124,35 +125,171 @@ class SaSaAgent:
 
         if hasattr(self.telegram_service, "set_chat_hook"):
             async def _handle_telegram_chat(chat_msg: TelegramChatMessage) -> str:
+                bot_lang = self.settings.AIOPS_BOT_LANGUAGE
                 try:
                     if chat_msg.command == "/predict":
                         resp = await self.assistant.chat(
-                            chat_msg.query or "dự báo tài nguyên 24h",
-                            language="auto",
+                            chat_msg.query
+                            or ("dự báo tài nguyên 24h" if bot_lang == "vi" else "24h resource forecast"),
+                            language=bot_lang,
                         )
                         return resp.answer
                     if chat_msg.command == "/runbooks":
                         if not chat_msg.query:
                             catalog = self.rag_pipeline.list_runbooks()
-                            lines = [f"📘 InfraPulse SRE Runbook Catalog ({len(catalog)} mục):"]
-                            for item in catalog[:10]:
-                                lines.append(
-                                    f"• {item['title']} [{item['domain']}/{item['os_type']}] — "
-                                    f"action: {item['action_id'] or 'manual-review'}"
-                                )
-                            lines.append("\nDùng `/runbooks <từ khóa>` để xem chi tiết Prechecks / Postchecks / Rollback.")
+                            if bot_lang == "en":
+                                lines = [f"📘 InfraPulse SRE Runbook Catalog ({len(catalog)} entries):"]
+                                for item in catalog[:10]:
+                                    lines.append(
+                                        f"• {item['title']} [{item['domain']}/{item['os_type']}] — "
+                                        f"action: {item['action_id'] or 'manual-review'}"
+                                    )
+                                lines.append("\nUse `/runbooks <keyword>` to view Prechecks / Postchecks / Rollback.")
+                            else:
+                                lines = [f"📘 InfraPulse SRE Runbook Catalog ({len(catalog)} mục):"]
+                                for item in catalog[:10]:
+                                    lines.append(
+                                        f"• {item['title']} [{item['domain']}/{item['os_type']}] — "
+                                        f"action: {item['action_id'] or 'manual-review'}"
+                                    )
+                                lines.append("\nDùng `/runbooks <từ khóa>` để xem chi tiết Prechecks / Postchecks / Rollback.")
                             return "\n".join(lines)
-                        resp = await self.assistant.chat(f"runbook {chat_msg.query}", language="auto")
+                        resp = await self.assistant.chat(f"runbook {chat_msg.query}", language=bot_lang)
                         return resp.answer
                     resp = await self.assistant.chat(
                         chat_msg.query or chat_msg.text,
-                        language="auto",
+                        language=bot_lang,
                     )
                     return resp.answer
                 except GuardrailViolationError as exc:
+                    if bot_lang == "en":
+                        return f"🛡️ Request rejected by security guardrails: {exc}"
                     return f"🛡️ Yêu cầu bị từ chối bởi chính sách bảo mật: {exc}"
 
             self.telegram_service.set_chat_hook(_handle_telegram_chat)
+
+    def get_runtime_settings(self) -> dict[str, Any]:
+        """Return sanitized Tab 1 + Tab 2 runtime settings and non-secret readiness flags."""
+        return {
+            "telegram_admin_chat_id": (self.settings.TELEGRAM_ADMIN_CHAT_ID or "").strip(),
+            "bot_language": self.settings.AIOPS_BOT_LANGUAGE,
+            "telegram_notifications_enabled": bool(self.settings.TELEGRAM_NOTIFICATIONS_ENABLED),
+            "telegram_approval_ttl_seconds": int(self.settings.TELEGRAM_APPROVAL_TTL_SECONDS),
+            "default_provider": self.settings.AIOPS_DEFAULT_PROVIDER,
+            "enable_provider_fallback": bool(self.settings.AIOPS_ENABLE_PROVIDER_FALLBACK),
+            "deepseek_model": self.settings.DEEPSEEK_MODEL,
+            "deepseek_reasoning_model": self.settings.DEEPSEEK_REASONING_MODEL,
+            "gemini_model": self.settings.GEMINI_MODEL,
+            "dedup_cooldown_seconds": int(self.settings.AIOPS_DEDUP_COOLDOWN_SECONDS),
+            "cache_ttl_seconds": int(self.settings.AIOPS_CACHE_TTL_SECONDS),
+            "bot_token_configured": bool(self.settings.TELEGRAM_BOT_TOKEN.get_secret_value().strip()),
+            "deepseek_key_configured": bool(self.settings.DEEPSEEK_API_KEY.get_secret_value().strip()),
+            "gemini_key_configured": bool(self.settings.GEMINI_API_KEY.get_secret_value().strip()),
+            "telegram_polling_active": bool(self.telegram_service.is_polling_active),
+            "ssm_telegram_chat_id_param": (self.settings.AIOPS_TELEGRAM_CHAT_ID_PARAM or "").strip(),
+            "ssm_runtime_settings_param": (self.settings.AIOPS_RUNTIME_SETTINGS_PARAM or "").strip(),
+        }
+
+    def apply_runtime_settings(self, updates: dict[str, Any]) -> dict[str, Any]:
+        """Validate and hot-reload Tab 1 + Tab 2 operational settings in memory without restarting."""
+        if not updates:
+            return self.get_runtime_settings()
+
+        key_map: dict[str, str] = {
+            "telegram_admin_chat_id": "TELEGRAM_ADMIN_CHAT_ID",
+            "telegramAdminChatId": "TELEGRAM_ADMIN_CHAT_ID",
+            "bot_language": "AIOPS_BOT_LANGUAGE",
+            "botLanguage": "AIOPS_BOT_LANGUAGE",
+            "telegram_notifications_enabled": "TELEGRAM_NOTIFICATIONS_ENABLED",
+            "telegramNotificationsEnabled": "TELEGRAM_NOTIFICATIONS_ENABLED",
+            "telegram_approval_ttl_seconds": "TELEGRAM_APPROVAL_TTL_SECONDS",
+            "telegramApprovalTtlSeconds": "TELEGRAM_APPROVAL_TTL_SECONDS",
+            "default_provider": "AIOPS_DEFAULT_PROVIDER",
+            "defaultProvider": "AIOPS_DEFAULT_PROVIDER",
+            "enable_provider_fallback": "AIOPS_ENABLE_PROVIDER_FALLBACK",
+            "enableProviderFallback": "AIOPS_ENABLE_PROVIDER_FALLBACK",
+            "deepseek_model": "DEEPSEEK_MODEL",
+            "deepseekModel": "DEEPSEEK_MODEL",
+            "deepseek_reasoning_model": "DEEPSEEK_REASONING_MODEL",
+            "deepseekReasoningModel": "DEEPSEEK_REASONING_MODEL",
+            "gemini_model": "GEMINI_MODEL",
+            "geminiModel": "GEMINI_MODEL",
+            "dedup_cooldown_seconds": "AIOPS_DEDUP_COOLDOWN_SECONDS",
+            "dedupCooldownSeconds": "AIOPS_DEDUP_COOLDOWN_SECONDS",
+            "cache_ttl_seconds": "AIOPS_CACHE_TTL_SECONDS",
+            "cacheTtlSeconds": "AIOPS_CACHE_TTL_SECONDS",
+        }
+
+        patch: dict[str, Any] = {}
+        for raw_key, raw_val in updates.items():
+            target = key_map.get(raw_key)
+            if target is None or raw_val is None:
+                continue
+            if target == "TELEGRAM_ADMIN_CHAT_ID":
+                chat_str = str(raw_val).strip()
+                if chat_str:
+                    parts = [p.strip() for p in chat_str.split(",") if p.strip()]
+                    if not parts or len(parts) > 5 or any(not p.lstrip("-").isdigit() for p in parts):
+                        raise ValueError("telegram_admin_chat_id must be 1-5 comma-separated numeric Telegram IDs.")
+                    patch[target] = ",".join(parts)
+                else:
+                    patch[target] = ""
+            elif target == "AIOPS_BOT_LANGUAGE":
+                lang = str(raw_val).strip().lower()
+                if lang not in {"vi", "en"}:
+                    raise ValueError("bot_language must be 'vi' or 'en'.")
+                patch[target] = lang
+            elif target == "AIOPS_DEFAULT_PROVIDER":
+                prov = str(raw_val).strip().lower()
+                if prov not in {"deepseek", "gemini"}:
+                    raise ValueError("default_provider must be 'deepseek' or 'gemini'.")
+                patch[target] = prov
+            elif target in {"TELEGRAM_NOTIFICATIONS_ENABLED", "AIOPS_ENABLE_PROVIDER_FALLBACK"}:
+                if not isinstance(raw_val, bool):
+                    raise ValueError(f"{raw_key} must be a boolean.")
+                patch[target] = raw_val
+            elif target == "TELEGRAM_APPROVAL_TTL_SECONDS":
+                val = int(raw_val)
+                if val < 60 or val > 604800:
+                    raise ValueError("telegram_approval_ttl_seconds must be between 60 and 604800.")
+                patch[target] = val
+            elif target in {"AIOPS_DEDUP_COOLDOWN_SECONDS", "AIOPS_CACHE_TTL_SECONDS"}:
+                val = int(raw_val)
+                if val < 0 or val > 86400:
+                    raise ValueError(f"{raw_key} must be between 0 and 86400.")
+                patch[target] = val
+            elif target in {"DEEPSEEK_MODEL", "DEEPSEEK_REASONING_MODEL", "GEMINI_MODEL"}:
+                model_str = str(raw_val).strip()
+                if not model_str or len(model_str) > 64:
+                    raise ValueError(f"{raw_key} must be a non-empty model name (<= 64 chars).")
+                patch[target] = model_str
+
+        if not patch:
+            return self.get_runtime_settings()
+
+        # Sync lightweight DeepSeek model with primary deepseek model when updated
+        if "DEEPSEEK_MODEL" in patch:
+            patch["DEEPSEEK_LIGHTWEIGHT_MODEL"] = patch["DEEPSEEK_MODEL"]
+
+        self.settings = self.settings.model_copy(update=patch)
+        self.telegram_service.settings = self.settings
+        self.telegram_service.approval_ttl_seconds = max(60, int(self.settings.TELEGRAM_APPROVAL_TTL_SECONDS))
+        self.deduplicator.cooldown_seconds = max(0, int(self.settings.AIOPS_DEDUP_COOLDOWN_SECONDS))
+        self.response_cache.ttl_seconds = max(0, int(self.settings.AIOPS_CACHE_TTL_SECONDS))
+
+        provider_keys = {
+            "AIOPS_DEFAULT_PROVIDER",
+            "AIOPS_ENABLE_PROVIDER_FALLBACK",
+            "DEEPSEEK_MODEL",
+            "DEEPSEEK_LIGHTWEIGHT_MODEL",
+            "DEEPSEEK_REASONING_MODEL",
+            "GEMINI_MODEL",
+        }
+        if self._uses_default_provider and (provider_keys & set(patch.keys())):
+            self.llm_provider = self._create_default_provider()
+            self.assistant.llm_provider = self.llm_provider
+        self.assistant.settings = self.settings
+        return self.get_runtime_settings()
 
     def _create_default_provider(self) -> BaseLLMProvider:
         try:
@@ -658,7 +795,10 @@ class SaSaAgent:
         # Stage 7: LLM Inference (with model_tier routing) + Output Schema Validation
         prompt_tokens = 0
         completion_tokens = 0
-        system_prompt = build_system_prompt(self.settings.AIOPS_AGENT_NAME)
+        system_prompt = build_system_prompt(
+            self.settings.AIOPS_AGENT_NAME,
+            bot_language=self.settings.AIOPS_BOT_LANGUAGE,
+        )
         user_prompt = build_rca_user_prompt(
             alert,
             policy,

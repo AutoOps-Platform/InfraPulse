@@ -425,6 +425,101 @@ async def list_runbooks_catalog(
     return RunbookCatalogResponse(total=len(items), runbooks=items)
 
 
+class RuntimeSettingsUpdatePayload(BaseModel):
+    """Partial or full Tab 1 + Tab 2 runtime settings update payload."""
+
+    telegram_admin_chat_id: str | None = None
+    bot_language: str | None = None
+    telegram_notifications_enabled: bool | None = None
+    telegram_approval_ttl_seconds: int | None = None
+    default_provider: str | None = None
+    enable_provider_fallback: bool | None = None
+    deepseek_model: str | None = None
+    deepseek_reasoning_model: str | None = None
+    gemini_model: str | None = None
+    dedup_cooldown_seconds: int | None = None
+    cache_ttl_seconds: int | None = None
+
+
+class TelegramTestPayload(BaseModel):
+    """Optional custom note for a live Telegram connectivity test."""
+
+    message: str | None = Field(default=None, max_length=500)
+
+
+@router.get("/settings/runtime")
+async def get_runtime_settings(
+    request: Request,
+    x_aiops_api_key: str | None = Header(default=None),
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
+    """Return sanitized runtime settings snapshot for Admin Settings UI."""
+    _verify_internal_api_key(request, x_aiops_api_key, authorization)
+    agent = request.app.state.sasa_agent
+    return agent.get_runtime_settings()
+
+
+@router.put("/settings/runtime")
+async def update_runtime_settings(
+    payload: RuntimeSettingsUpdatePayload,
+    request: Request,
+    x_aiops_api_key: str | None = Header(default=None),
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
+    """Hot-reload Tab 1 + Tab 2 settings in memory after persistence to AWS SSM."""
+    _verify_internal_api_key(request, x_aiops_api_key, authorization)
+    agent = request.app.state.sasa_agent
+    try:
+        updated = agent.apply_runtime_settings(payload.model_dump(exclude_none=True))
+        request.app.state.settings = agent.settings
+        # Start polling lazily if bot just became configured & polling flag is on
+        if (
+            bool(getattr(agent.settings, "TELEGRAM_POLLING_ENABLED", False))
+            and agent.telegram_service.is_bot_configured
+            and not agent.telegram_service.is_polling_active
+        ):
+            await agent.telegram_service.start_polling()
+        return updated
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+
+
+@router.post("/settings/telegram/test")
+async def test_telegram_delivery(
+    payload: TelegramTestPayload,
+    request: Request,
+    x_aiops_api_key: str | None = Header(default=None),
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
+    """Send a live test message to configured Telegram admin chat IDs."""
+    _verify_internal_api_key(request, x_aiops_api_key, authorization)
+    agent = request.app.state.sasa_agent
+    try:
+        clean_note = (
+            InputSanitizer.inspect_text(payload.message, field_name="message")
+            if payload.message
+            else None
+        )
+    except GuardrailViolationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+    receipt = await agent.telegram_service.send_test_message(custom_message=clean_note)
+    return {
+        "ok": receipt.sent_live,
+        "sent_live": receipt.sent_live,
+        "bot_configured": receipt.bot_configured,
+        "chat_ids": agent.telegram_service.admin_chat_ids,
+        "language": agent.telegram_service.bot_language,
+        "telegram_message_id": receipt.telegram_message_id,
+        "detail": receipt.detail,
+    }
+
+
 @router.post("/integrations/telegram/webhook", response_model=ApprovalRecord | TelegramChatReply)
 async def telegram_approval_callback(
     payload: dict[str, Any],

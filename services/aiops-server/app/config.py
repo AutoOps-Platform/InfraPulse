@@ -124,6 +124,12 @@ class AIOpsSettings(BaseSettings if _HAS_PYDANTIC_SETTINGS else BaseModel):  # t
     TELEGRAM_POLLING_ENABLED: bool = False
     TELEGRAM_POLL_INTERVAL_SECONDS: float = Field(default=2.0, gt=0.1, le=60.0)
     TELEGRAM_APPROVAL_TTL_SECONDS: int = Field(default=86400, ge=60, le=604800)
+    TELEGRAM_NOTIFICATIONS_ENABLED: bool = True
+    AIOPS_BOT_LANGUAGE: Literal["vi", "en"] = "vi"
+
+    # Optional AWS SSM Parameter Store names for durable runtime settings
+    AIOPS_TELEGRAM_CHAT_ID_PARAM: str = ""
+    AIOPS_RUNTIME_SETTINGS_PARAM: str = ""
 
     # Opt-in live connectivity test flag
     AIOPS_RUN_LIVE_TESTS: bool = False

@@ -243,9 +243,48 @@ class TelegramHITLService:
         self._on_chat_message = on_chat_message
 
     @property
+    def admin_chat_ids(self) -> list[str]:
+        """Return ordered unique administrator Telegram chat IDs strictly from settings."""
+        raw = (self.settings.TELEGRAM_ADMIN_CHAT_ID or "").strip()
+        if not raw:
+            return []
+        seen: set[str] = set()
+        result: list[str] = []
+        for token in raw.split(","):
+            cleaned = token.strip()
+            if cleaned and cleaned not in seen:
+                seen.add(cleaned)
+                result.append(cleaned)
+        return result
+
+    @property
     def admin_chat_id(self) -> str:
-        """Return configured administrator Telegram chat ID strictly from settings (never hardcoded)."""
-        return (self.settings.TELEGRAM_ADMIN_CHAT_ID or "").strip()
+        """Return primary configured administrator Telegram chat ID strictly from settings."""
+        ids = self.admin_chat_ids
+        return ids[0] if ids else ""
+
+    @property
+    def bot_language(self) -> str:
+        raw = str(getattr(self.settings, "AIOPS_BOT_LANGUAGE", "vi") or "vi").strip().lower()
+        return "en" if raw == "en" else "vi"
+
+    @property
+    def notifications_enabled(self) -> bool:
+        return bool(getattr(self.settings, "TELEGRAM_NOTIFICATIONS_ENABLED", True))
+
+    def _is_authorized_actor(self, chat_id: str, user_id: str) -> bool:
+        allowed = self.admin_chat_ids
+        if not allowed:
+            return False
+        cid = str(chat_id).strip()
+        uid = str(user_id).strip()
+        if cid not in allowed:
+            return False
+        # Group/supergroup IDs are negative; allow members inside an allowlisted admin group,
+        # while direct chats strictly require both chat_id and user_id to be allowlisted.
+        if cid.startswith("-"):
+            return bool(uid)
+        return uid in allowed
 
     @property
     def bot_token(self) -> str:
@@ -253,7 +292,7 @@ class TelegramHITLService:
 
     @property
     def is_bot_configured(self) -> bool:
-        return bool(self.bot_token and self.admin_chat_id)
+        return bool(self.bot_token and self.admin_chat_ids)
 
     @property
     def is_polling_active(self) -> bool:
@@ -276,17 +315,17 @@ class TelegramHITLService:
         """Parse a native Telegram `Update.message` text payload."""
         return parse_telegram_message(update)
 
-    @staticmethod
-    def _build_inline_keyboard(approval_id: str, action_id: str | None) -> list[list[dict[str, str]]]:
+    def _build_inline_keyboard(self, approval_id: str, action_id: str | None) -> list[list[dict[str, str]]]:
         slug = action_id or "manual-review"
+        is_vi = self.bot_language == "vi"
         return [
             [
                 {
-                    "text": f"✅ Approve ({slug})",
+                    "text": f"✅ {'Duyệt' if is_vi else 'Approve'} ({slug})",
                     "callback_data": f"approve|{approval_id}|{slug}",
                 },
                 {
-                    "text": "❌ Reject",
+                    "text": "❌ Từ chối" if is_vi else "❌ Reject",
                     "callback_data": f"reject|{approval_id}|none",
                 },
             ]
@@ -302,6 +341,46 @@ class TelegramHITLService:
         correlation_group: dict[str, Any] | None = None,
     ) -> str:
         """Format a structured operational message for Telegram administrator review."""
+        is_vi = self.bot_language == "vi"
+        if is_vi:
+            header = (
+                "🚨 [CRITICAL - CẢNH BÁO KHẨN | KHÔNG TỰ ĐỘNG CHẠY]"
+                if policy.severity == SeverityTier.CRITICAL
+                else "⚠️ [MEDIUM - CẦN ADMIN PHÊ DUYỆT (HITL)]"
+                if policy.strategy == ExecutionStrategy.REQUEST_HITL_APPROVAL
+                else "✅ [LOW - TÁC VỤ AN TOÀN ĐƯỢC PHÉP]"
+            )
+            lines = [
+                header,
+                f"• Miền: {alert.domain.upper()} | Đối tượng: {alert.target_id}",
+                f"• Máy chủ: {alert.server_id}",
+                f"• Cảnh báo: {alert.alert_name} (Mức độ: {policy.severity.value.upper()})",
+                f"• Chiến lược: {policy.strategy.value}",
+            ]
+            if correlation_group:
+                suppressed = correlation_group.get("suppressed_count", 0)
+                causal_chain = correlation_group.get("causal_chain", "")
+                if causal_chain:
+                    lines.append(
+                        f"• 🔗 Smart Correlation ({suppressed} suppressed) — Gom sự cố: {causal_chain}"
+                    )
+            if approval_id:
+                lines.append(f"• Mã duyệt HITL: {approval_id}")
+            if rca:
+                lines.extend(
+                    [
+                        "",
+                        f"🔍 Tóm tắt: {rca.summary}",
+                        f"🧠 Phân tích: {rca.understanding or rca.summary}",
+                        f"🛠️ Giải pháp đề xuất: {rca.proposed_resolution}",
+                        f"⚡ Tác động dự kiến: {rca.expected_impact}",
+                        f"🧰 Công cụ đã dùng: {', '.join(rca.intended_tools)}",
+                        f"🎯 Hành động khuyến nghị: {rca.recommended_action_id or 'manual-review'} "
+                        f"(Độ tin cậy: {int(rca.confidence * 100)}%)",
+                    ]
+                )
+            return "\n".join(lines)
+
         header = (
             "🚨 [CRITICAL - IMMEDIATE ESCALATION | NO AUTO-EXEC]"
             if policy.severity == SeverityTier.CRITICAL
@@ -337,6 +416,54 @@ class TelegramHITLService:
                 ]
             )
         return "\n".join(lines)
+
+    async def _send_to_admin_chats(
+        self,
+        message_text: str,
+        *,
+        inline_keyboard: list[list[dict[str, str]]] | None = None,
+    ) -> tuple[bool, int | None, str]:
+        """Deliver a Telegram message to all configured admin chat IDs."""
+        chat_ids = self.admin_chat_ids
+        url = f"https://api.telegram.org/bot{self.bot_token}/sendMessage"
+        owns_client = self._client is None
+        client = self._client or httpx.AsyncClient(timeout=10.0)
+        first_msg_id: int | None = None
+        delivered = 0
+        errors: list[str] = []
+        try:
+            for chat_id in chat_ids:
+                payload: dict[str, Any] = {
+                    "chat_id": chat_id,
+                    "text": message_text[:4000],
+                }
+                if inline_keyboard:
+                    payload["reply_markup"] = {"inline_keyboard": inline_keyboard}
+                try:
+                    resp = await client.post(url, json=payload)
+                    if resp.status_code == 200:
+                        body = resp.json()
+                        msg_id = (body.get("result") or {}).get("message_id")
+                        if first_msg_id is None and isinstance(msg_id, int):
+                            first_msg_id = msg_id
+                        delivered += 1
+                    else:
+                        errors.append(f"chat {chat_id}: HTTP {resp.status_code}")
+                except httpx.HTTPError as exc:
+                    errors.append(f"chat {chat_id}: {exc}")
+        finally:
+            if owns_client:
+                await client.aclose()
+
+        if delivered > 0:
+            if errors:
+                return (
+                    True,
+                    first_msg_id,
+                    f"Delivered to {delivered}/{len(chat_ids)} Telegram chat(s); partial errors: {'; '.join(errors)}.",
+                )
+            return True, first_msg_id, f"Delivered live to {delivered} Telegram chat(s)."
+        return False, None, "; ".join(errors) if errors else "No Telegram chat IDs configured."
 
     async def notify_and_request_approval(
         self,
@@ -387,6 +514,18 @@ class TelegramHITLService:
             correlation_group=correlation_group,
         )
 
+        if not self.notifications_enabled:
+            return TelegramDeliveryReceipt(
+                approval_id=approval_id,
+                admin_chat_id=self.admin_chat_id,
+                bot_configured=self.is_bot_configured,
+                sent_live=False,
+                approval_status=status,
+                message_text=message_text,
+                inline_keyboard=inline_keyboard,
+                detail="Telegram notifications are paused in runtime settings.",
+            )
+
         if not self.is_bot_configured:
             if not self.admin_chat_id:
                 detail = (
@@ -409,56 +548,21 @@ class TelegramHITLService:
                 detail=detail,
             )
 
-        url = f"https://api.telegram.org/bot{self.bot_token}/sendMessage"
-        payload: dict[str, Any] = {
-            "chat_id": self.admin_chat_id,
-            "text": message_text,
-        }
-        if inline_keyboard:
-            payload["reply_markup"] = {"inline_keyboard": inline_keyboard}
-
-        owns_client = self._client is None
-        client = self._client or httpx.AsyncClient(timeout=10.0)
-        try:
-            resp = await client.post(url, json=payload)
-            if resp.status_code == 200:
-                body = resp.json()
-                msg_id = (body.get("result") or {}).get("message_id")
-                return TelegramDeliveryReceipt(
-                    approval_id=approval_id,
-                    admin_chat_id=self.admin_chat_id,
-                    bot_configured=True,
-                    sent_live=True,
-                    approval_status=status,
-                    message_text=message_text,
-                    inline_keyboard=inline_keyboard,
-                    telegram_message_id=msg_id,
-                    detail="Delivered live to Telegram Bot API.",
-                )
-            return TelegramDeliveryReceipt(
-                approval_id=approval_id,
-                admin_chat_id=self.admin_chat_id,
-                bot_configured=True,
-                sent_live=False,
-                approval_status=status,
-                message_text=message_text,
-                inline_keyboard=inline_keyboard,
-                detail=f"Telegram API returned HTTP {resp.status_code}.",
-            )
-        except httpx.HTTPError as exc:
-            return TelegramDeliveryReceipt(
-                approval_id=approval_id,
-                admin_chat_id=self.admin_chat_id,
-                bot_configured=True,
-                sent_live=False,
-                approval_status=status,
-                message_text=message_text,
-                inline_keyboard=inline_keyboard,
-                detail=f"Telegram transport error: {exc}",
-            )
-        finally:
-            if owns_client:
-                await client.aclose()
+        sent_live, msg_id, detail = await self._send_to_admin_chats(
+            message_text,
+            inline_keyboard=inline_keyboard or None,
+        )
+        return TelegramDeliveryReceipt(
+            approval_id=approval_id,
+            admin_chat_id=self.admin_chat_id,
+            bot_configured=True,
+            sent_live=sent_live,
+            approval_status=status,
+            message_text=message_text,
+            inline_keyboard=inline_keyboard,
+            telegram_message_id=msg_id,
+            detail=detail,
+        )
 
     async def notify_resolved(
         self,
@@ -467,18 +571,41 @@ class TelegramHITLService:
         fingerprint: str,
     ) -> TelegramDeliveryReceipt:
         """Send a `🟢 [RESOLVED]` notification to Telegram when a firing alert clears."""
-        lines = [
-            "🟢 [RESOLVED - INCIDENT CLEARED]",
-            f"• Domain: {alert.domain.upper()} | Target: {alert.target_id}",
-            f"• Server: {alert.server_id}",
-            f"• Alert: {alert.alert_name}",
-            f"• Fingerprint: {fingerprint}",
-            f"• Resolved at: {datetime.now(UTC).strftime('%Y-%m-%d %H:%M:%S UTC')}",
-        ]
+        is_vi = self.bot_language == "vi"
+        now_str = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
+        if is_vi:
+            lines = [
+                "🟢 [RESOLVED - INCIDENT CLEARED] • Sự cố đã phục hồi",
+                f"• Miền: {alert.domain.upper()} | Đối tượng: {alert.target_id}",
+                f"• Máy chủ: {alert.server_id}",
+                f"• Cảnh báo: {alert.alert_name}",
+                f"• Fingerprint: {fingerprint}",
+                f"• Thời điểm phục hồi: {now_str}",
+            ]
+        else:
+            lines = [
+                "🟢 [RESOLVED - INCIDENT CLEARED]",
+                f"• Domain: {alert.domain.upper()} | Target: {alert.target_id}",
+                f"• Server: {alert.server_id}",
+                f"• Alert: {alert.alert_name}",
+                f"• Fingerprint: {fingerprint}",
+                f"• Resolved at: {now_str}",
+            ]
         summary = alert.annotations.get("summary") or alert.annotations.get("description")
         if summary:
-            lines.append(f"• Summary: {summary}")
+            lines.append(f"• {'Tóm tắt' if is_vi else 'Summary'}: {summary}")
         message_text = "\n".join(lines)
+
+        if not self.notifications_enabled:
+            return TelegramDeliveryReceipt(
+                approval_id=None,
+                admin_chat_id=self.admin_chat_id,
+                bot_configured=self.is_bot_configured,
+                sent_live=False,
+                approval_status=ApprovalStatus.NOT_REQUIRED,
+                message_text=message_text,
+                detail="Telegram notifications are paused in runtime settings.",
+            )
 
         if not self.is_bot_configured:
             return TelegramDeliveryReceipt(
@@ -491,73 +618,76 @@ class TelegramHITLService:
                 detail="Telegram bot not configured; resolved notification prepared offline.",
             )
 
-        url = f"https://api.telegram.org/bot{self.bot_token}/sendMessage"
-        payload = {"chat_id": self.admin_chat_id, "text": message_text}
-        owns_client = self._client is None
-        client = self._client or httpx.AsyncClient(timeout=10.0)
-        try:
-            resp = await client.post(url, json=payload)
-            if resp.status_code == 200:
-                body = resp.json()
-                msg_id = (body.get("result") or {}).get("message_id")
-                return TelegramDeliveryReceipt(
-                    approval_id=None,
-                    admin_chat_id=self.admin_chat_id,
-                    bot_configured=True,
-                    sent_live=True,
-                    approval_status=ApprovalStatus.NOT_REQUIRED,
-                    message_text=message_text,
-                    telegram_message_id=msg_id,
-                    detail="Delivered live resolved notification to Telegram Bot API.",
-                )
-            return TelegramDeliveryReceipt(
-                approval_id=None,
-                admin_chat_id=self.admin_chat_id,
-                bot_configured=True,
-                sent_live=False,
-                approval_status=ApprovalStatus.NOT_REQUIRED,
-                message_text=message_text,
-                detail=f"Telegram API returned HTTP {resp.status_code}.",
-            )
-        except httpx.HTTPError as exc:
-            return TelegramDeliveryReceipt(
-                approval_id=None,
-                admin_chat_id=self.admin_chat_id,
-                bot_configured=True,
-                sent_live=False,
-                approval_status=ApprovalStatus.NOT_REQUIRED,
-                message_text=message_text,
-                detail=f"Telegram transport error: {exc}",
-            )
-        finally:
-            if owns_client:
-                await client.aclose()
+        sent_live, msg_id, detail = await self._send_to_admin_chats(message_text)
+        return TelegramDeliveryReceipt(
+            approval_id=None,
+            admin_chat_id=self.admin_chat_id,
+            bot_configured=True,
+            sent_live=sent_live,
+            approval_status=ApprovalStatus.NOT_REQUIRED,
+            message_text=message_text,
+            telegram_message_id=msg_id,
+            detail=detail,
+        )
 
     async def notify_predictive_warning(
         self,
         warning: PredictiveWarning,
     ) -> TelegramDeliveryReceipt:
         """Send a `🔮 [PREDICTIVE EARLY WARNING]` Telegram alert for exhaustion forecasts or spikes."""
-        lines = [
-            f"🔮 [PREDICTIVE EARLY WARNING - {warning.severity.value.upper()}]",
-            f"• Server: {warning.server_id} | Domain: {warning.domain.upper()}",
-            f"• Metric: {warning.metric} | Type: {warning.forecast_type.upper()}",
-            f"• Current: {warning.current_value:.2f} | Threshold: {warning.threshold:.2f}",
-        ]
-        if warning.forecast_type == "exhaustion":
-            if warning.eta_hours is not None:
-                lines.append(f"• Projected ETA: ~{warning.eta_hours:.1f}h")
-            if warning.slope_per_hour is not None:
-                r2_note = f" (R²={warning.r_squared:.2f})" if warning.r_squared is not None else ""
-                lines.append(f"• Growth Rate: +{warning.slope_per_hour:.2f}/h{r2_note}")
+        is_vi = self.bot_language == "vi"
+        if is_vi:
+            lines = [
+                f"🔮 [PREDICTIVE EARLY WARNING - {warning.severity.value.upper()}] • Cảnh báo sớm",
+                f"• Máy chủ: {warning.server_id} | Miền: {warning.domain.upper()}",
+                f"• Chỉ số: {warning.metric} | Loại: {warning.forecast_type.upper()}",
+                f"• Hiện tại: {warning.current_value:.2f} | Ngưỡng: {warning.threshold:.2f}",
+            ]
+            if warning.forecast_type == "exhaustion":
+                if warning.eta_hours is not None:
+                    lines.append(f"• Dự kiến chạm ngưỡng (ETA): ~{warning.eta_hours:.1f}h")
+                if warning.slope_per_hour is not None:
+                    r2_note = f" (R²={warning.r_squared:.2f})" if warning.r_squared is not None else ""
+                    lines.append(f"• Tốc độ tăng: +{warning.slope_per_hour:.2f}/h{r2_note}")
+            else:
+                if warning.z_score is not None:
+                    lines.append(f"• Z-Score: {warning.z_score:.2f}")
+                if warning.baseline_mean is not None:
+                    lines.append(f"• Mức nền trung bình theo giờ: {warning.baseline_mean:.2f}")
+            lines.append(f"• Hành động khuyến nghị: {warning.recommended_action_id or 'manual-review'}")
+            lines.append(f"• Chi tiết: {warning.message}")
         else:
-            if warning.z_score is not None:
-                lines.append(f"• Z-Score: {warning.z_score:.2f}")
-            if warning.baseline_mean is not None:
-                lines.append(f"• Hourly Baseline: {warning.baseline_mean:.2f}")
-        lines.append(f"• Recommended Action: {warning.recommended_action_id or 'manual-review'}")
-        lines.append(f"• Detail: {warning.message}")
+            lines = [
+                f"🔮 [PREDICTIVE EARLY WARNING - {warning.severity.value.upper()}]",
+                f"• Server: {warning.server_id} | Domain: {warning.domain.upper()}",
+                f"• Metric: {warning.metric} | Type: {warning.forecast_type.upper()}",
+                f"• Current: {warning.current_value:.2f} | Threshold: {warning.threshold:.2f}",
+            ]
+            if warning.forecast_type == "exhaustion":
+                if warning.eta_hours is not None:
+                    lines.append(f"• Projected ETA: ~{warning.eta_hours:.1f}h")
+                if warning.slope_per_hour is not None:
+                    r2_note = f" (R²={warning.r_squared:.2f})" if warning.r_squared is not None else ""
+                    lines.append(f"• Growth Rate: +{warning.slope_per_hour:.2f}/h{r2_note}")
+            else:
+                if warning.z_score is not None:
+                    lines.append(f"• Z-Score: {warning.z_score:.2f}")
+                if warning.baseline_mean is not None:
+                    lines.append(f"• Hourly Baseline: {warning.baseline_mean:.2f}")
+            lines.append(f"• Recommended Action: {warning.recommended_action_id or 'manual-review'}")
+            lines.append(f"• Detail: {warning.message}")
         message_text = "\n".join(lines)
+
+        if not self.notifications_enabled:
+            return TelegramDeliveryReceipt(
+                approval_id=None,
+                admin_chat_id=self.admin_chat_id,
+                bot_configured=self.is_bot_configured,
+                sent_live=False,
+                approval_status=ApprovalStatus.NOT_REQUIRED,
+                message_text=message_text,
+                detail="Telegram notifications are paused in runtime settings.",
+            )
 
         if not self.is_bot_configured:
             return TelegramDeliveryReceipt(
@@ -570,53 +700,84 @@ class TelegramHITLService:
                 detail="Telegram bot not configured; predictive warning prepared offline.",
             )
 
-        url = f"https://api.telegram.org/bot{self.bot_token}/sendMessage"
-        payload = {"chat_id": self.admin_chat_id, "text": message_text[:4000]}
-        owns_client = self._client is None
-        client = self._client or httpx.AsyncClient(timeout=10.0)
-        try:
-            resp = await client.post(url, json=payload)
-            if resp.status_code == 200:
-                body = resp.json()
-                msg_id = (body.get("result") or {}).get("message_id")
-                return TelegramDeliveryReceipt(
-                    approval_id=None,
-                    admin_chat_id=self.admin_chat_id,
-                    bot_configured=True,
-                    sent_live=True,
-                    approval_status=ApprovalStatus.NOT_REQUIRED,
-                    message_text=message_text,
-                    telegram_message_id=msg_id,
-                    detail="Delivered live predictive warning to Telegram Bot API.",
-                )
-            return TelegramDeliveryReceipt(
-                approval_id=None,
-                admin_chat_id=self.admin_chat_id,
-                bot_configured=True,
-                sent_live=False,
-                approval_status=ApprovalStatus.NOT_REQUIRED,
-                message_text=message_text,
-                detail=f"Telegram API returned HTTP {resp.status_code}.",
-            )
-        except httpx.HTTPError as exc:
-            return TelegramDeliveryReceipt(
-                approval_id=None,
-                admin_chat_id=self.admin_chat_id,
-                bot_configured=True,
-                sent_live=False,
-                approval_status=ApprovalStatus.NOT_REQUIRED,
-                message_text=message_text,
-                detail=f"Telegram transport error: {exc}",
-            )
-        finally:
-            if owns_client:
-                await client.aclose()
+        sent_live, msg_id, detail = await self._send_to_admin_chats(message_text)
+        return TelegramDeliveryReceipt(
+            approval_id=None,
+            admin_chat_id=self.admin_chat_id,
+            bot_configured=True,
+            sent_live=sent_live,
+            approval_status=ApprovalStatus.NOT_REQUIRED,
+            message_text=message_text,
+            telegram_message_id=msg_id,
+            detail=detail,
+        )
 
-    @staticmethod
-    def _format_help_message() -> str:
+    async def send_test_message(self, custom_message: str | None = None) -> TelegramDeliveryReceipt:
+        """Send an explicit connectivity test message to all configured admin Telegram chat IDs."""
+        is_vi = self.bot_language == "vi"
+        now_str = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
+        clean_custom = (custom_message or "").strip()[:500]
+        if is_vi:
+            lines = [
+                "✅ [INFRAPULSE - KIỂM TRA KẾT NỐI TELEGRAM]",
+                f"• Trợ lý: {self.settings.AIOPS_AGENT_NAME}",
+                f"• Ngôn ngữ bot: Tiếng Việt (vi)",
+                f"• Thông báo tự động: {'Đang bật' if self.notifications_enabled else 'Đang tạm tắt'}",
+                f"• AI Provider: {self.settings.AIOPS_DEFAULT_PROVIDER} ({self.settings.DEEPSEEK_MODEL if self.settings.AIOPS_DEFAULT_PROVIDER == 'deepseek' else self.settings.GEMINI_MODEL})",
+                f"• Thời gian: {now_str}",
+            ]
+            if clean_custom:
+                lines.append(f"• Ghi chú: {clean_custom}")
+        else:
+            lines = [
+                "✅ [INFRAPULSE - TELEGRAM CONNECTIVITY TEST]",
+                f"• Agent: {self.settings.AIOPS_AGENT_NAME}",
+                f"• Bot Language: English (en)",
+                f"• Automated Alerts: {'Enabled' if self.notifications_enabled else 'Paused'}",
+                f"• AI Provider: {self.settings.AIOPS_DEFAULT_PROVIDER} ({self.settings.DEEPSEEK_MODEL if self.settings.AIOPS_DEFAULT_PROVIDER == 'deepseek' else self.settings.GEMINI_MODEL})",
+                f"• Timestamp: {now_str}",
+            ]
+            if clean_custom:
+                lines.append(f"• Note: {clean_custom}")
+        message_text = "\n".join(lines)
+
+        if not self.is_bot_configured:
+            return TelegramDeliveryReceipt(
+                approval_id=None,
+                admin_chat_id=self.admin_chat_id,
+                bot_configured=False,
+                sent_live=False,
+                approval_status=ApprovalStatus.NOT_REQUIRED,
+                message_text=message_text,
+                detail="Telegram bot token or admin chat ID is not configured.",
+            )
+
+        sent_live, msg_id, detail = await self._send_to_admin_chats(message_text)
+        return TelegramDeliveryReceipt(
+            approval_id=None,
+            admin_chat_id=self.admin_chat_id,
+            bot_configured=True,
+            sent_live=sent_live,
+            approval_status=ApprovalStatus.NOT_REQUIRED,
+            message_text=message_text,
+            telegram_message_id=msg_id,
+            detail=detail,
+        )
+
+    def _format_help_message(self) -> str:
+        if self.bot_language == "en":
+            return (
+                "🤖 SaSa AI Assistant — InfraPulse SRE Chat\n"
+                "Supported commands:\n"
+                "• Send any SRE question directly (e.g. \"Which VM used the most RAM over the last 24h?\")\n"
+                "• /ask <question> — Query live AMP metrics, VMs, containers, SSL & incidents\n"
+                "• /predict — Run 24h resource exhaustion & anomaly forecast scan\n"
+                "• /runbooks [keyword] — Search SRE runbooks (Prechecks / Postchecks / Rollback)\n"
+                "• /help — Show this help message"
+            )
         return (
             "🤖 SaSa AI Assistant — InfraPulse SRE Chat\n"
-            "Các lệnh hỗ trợ / Supported commands:\n"
+            "Các lệnh hỗ trợ:\n"
             "• Gửi câu hỏi trực tiếp (VD: \"VM nào đang tốn RAM nhất 24h qua?\")\n"
             "• /ask <câu hỏi> — Hỏi SaSa AI về RAM, CPU, Disk, Container, SSL\n"
             "• /predict — Quét dự báo cạn kiệt tài nguyên & spike bất thường 24h\n"
@@ -633,13 +794,10 @@ class TelegramHITLService:
         if chat_msg is None:
             raise ValueError("Telegram update does not contain a valid text message.")
 
-        if not self.admin_chat_id:
+        if not self.admin_chat_ids:
             raise PermissionError("TELEGRAM_ADMIN_CHAT_ID is not configured.")
 
-        if (
-            str(chat_msg.chat_id).strip() != self.admin_chat_id
-            or str(chat_msg.user_id).strip() != self.admin_chat_id
-        ):
+        if not self._is_authorized_actor(chat_msg.chat_id, chat_msg.user_id):
             raise PermissionError(
                 "Unauthorized Telegram actor for configured TELEGRAM_ADMIN_CHAT_ID."
             )
@@ -648,8 +806,9 @@ class TelegramHITLService:
             reply_text = self._format_help_message()
         elif chat_msg.command == "/ask" and not chat_msg.query:
             reply_text = (
-                "Vui lòng nhập câu hỏi sau lệnh /ask, ví dụ:\n"
-                "/ask VM nào đang tốn RAM nhất 24h qua?"
+                "Please enter a question after /ask, e.g.:\n/ask Which VM used the most RAM in the last 24h?"
+                if self.bot_language == "en"
+                else "Vui lòng nhập câu hỏi sau lệnh /ask, ví dụ:\n/ask VM nào đang tốn RAM nhất 24h qua?"
             )
         elif self._on_chat_message is not None:
             reply_text = await self._on_chat_message(chat_msg)
@@ -675,7 +834,7 @@ class TelegramHITLService:
 
         url = f"https://api.telegram.org/bot{self.bot_token}/sendMessage"
         payload: dict[str, Any] = {
-            "chat_id": self.admin_chat_id,
+            "chat_id": str(chat_msg.chat_id).strip() or self.admin_chat_id,
             "text": reply_text,
         }
         if chat_msg.message_id is not None:
@@ -747,13 +906,10 @@ class TelegramHITLService:
     ) -> ApprovalRecord:
         """Verify configured admin identity, TTL, and idempotency for a Telegram button click."""
         normalized = self.parse_telegram_update(callback)
-        if not self.admin_chat_id:
+        if not self.admin_chat_ids:
             raise PermissionError("TELEGRAM_ADMIN_CHAT_ID is not configured.")
 
-        if (
-            str(normalized.chat_id).strip() != self.admin_chat_id
-            or str(normalized.user_id).strip() != self.admin_chat_id
-        ):
+        if not self._is_authorized_actor(normalized.chat_id, normalized.user_id):
             raise PermissionError(
                 "Unauthorized Telegram actor for configured TELEGRAM_ADMIN_CHAT_ID."
             )
