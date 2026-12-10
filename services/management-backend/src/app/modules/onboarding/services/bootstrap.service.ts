@@ -11,6 +11,18 @@ import type { BootstrapAttachment, Platform } from '../dto/onboarding.dto.js';
 
 const BUNDLE_LIMIT = 262_144;
 const BUNDLE_URL = new URL('../../../../../generated/bootstrap-assets.json', import.meta.url);
+const REGION_RE = /^[a-z]{2}-[a-z]+-\d$/;
+const ACTIVATION_CODE_RE = /^[A-Za-z0-9+/=_-]{1,250}$/;
+
+const WIN_PLACEHOLDER_NAMES: Record<string, string> = {
+  SERVER_ID: 'ServerId',
+  ENROLLMENT_ID: 'EnrollmentId',
+  GENERATION: 'Generation',
+  ACTIVATION_ID: 'ActivationId',
+  ACTIVATION_CODE: 'ActivationCode',
+  REGION: 'Region',
+  PRESET_HASH: 'PresetHash',
+};
 
 export interface BootstrapRenderInput {
   serverId: string;
@@ -19,7 +31,7 @@ export interface BootstrapRenderInput {
   platform: Platform;
   activationId: string;
   activationCode: string;
-  region: 'ap-southeast-1';
+  region: string;
   presetHash: string;
 }
 
@@ -46,14 +58,7 @@ export interface BootstrapAssetsPort {
 
 export interface BootstrapAssetPins {
   platforms: Partial<
-    Record<
-      Platform,
-      {
-        presetVersionId: string;
-        configurationVersion: string;
-        presetHash: string;
-      }
-    >
+    Record<Platform, { presetVersionId: string; configurationVersion: string; presetHash: string }>
   >;
 }
 
@@ -67,9 +72,7 @@ function decodeUtf8(bytes: Buffer): string {
       throw new Error();
     }
     const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
-    if (text.includes('\u0000') || !Buffer.from(text, 'utf8').equals(bytes)) {
-      throw new Error();
-    }
+    if (text.includes('\u0000') || !Buffer.from(text, 'utf8').equals(bytes)) throw new Error();
     return text;
   } catch {
     return rejectNotReady();
@@ -83,7 +86,7 @@ export function assertBootstrapAttachment(
 ): void {
   if (
     !isUuid(serverId) ||
-    !['linux', 'windows'].includes(platform) ||
+    (platform !== 'linux' && platform !== 'windows') ||
     attachment?.filename !== `infrapulse-${serverId}.${platform === 'linux' ? 'sh' : 'ps1'}` ||
     attachment.contentType !== (platform === 'linux' ? 'text/x-shellscript' : 'text/plain')
   ) {
@@ -105,15 +108,15 @@ export function renderBootstrap(
     !isUuid(assets.presetVersionId) ||
     !Number.isSafeInteger(input.generation) ||
     input.generation < 1 ||
-    input.generation > 2147483647 ||
-    input.region !== 'ap-southeast-1' ||
-    !['linux', 'windows'].includes(input.platform) ||
+    input.generation > 2_147_483_647 ||
+    !REGION_RE.test(input.region) ||
+    (input.platform !== 'linux' && input.platform !== 'windows') ||
     assets.platform !== input.platform ||
     !HASH_PATTERN.test(input.presetHash) ||
     assets.presetHash !== input.presetHash ||
     !HASH_PATTERN.test(assets.configurationVersion) ||
     typeof input.activationCode !== 'string' ||
-    !/^[A-Za-z0-9+/=_-]{1,250}$/.test(input.activationCode)
+    !ACTIVATION_CODE_RE.test(input.activationCode)
   ) {
     rejectNotReady();
   }
@@ -127,15 +130,6 @@ export function renderBootstrap(
     REGION: input.region,
     PRESET_HASH: input.presetHash,
   };
-  const winNames: Record<string, string> = {
-    SERVER_ID: 'ServerId',
-    ENROLLMENT_ID: 'EnrollmentId',
-    GENERATION: 'Generation',
-    ACTIVATION_ID: 'ActivationId',
-    ACTIVATION_CODE: 'ActivationCode',
-    REGION: 'Region',
-    PRESET_HASH: 'PresetHash',
-  };
 
   const template = decodeUtf8(assets.template);
   if (/\{\{\{/.test(template)) rejectNotReady();
@@ -147,7 +141,7 @@ export function renderBootstrap(
     const expectedLine =
       input.platform === 'linux'
         ? `  ${key.toLowerCase()}='{{${key}}}'`
-        : `    $script:${winNames[key]} = '{{${key}}}'`;
+        : `    $script:${WIN_PLACEHOLDER_NAMES[key]} = '{{${key}}}'`;
     if (!lines.includes(expectedLine)) return rejectNotReady();
     seen.add(key);
     return values[key];
@@ -157,7 +151,8 @@ export function renderBootstrap(
     seen.size !== Object.keys(values).length ||
     /\{\{/.test(rendered) ||
     lines.some(
-      (line) => line.includes('{{ACTIVATION_CODE}}') && /(?:https?:|file:|data:|ftp:|\/\/)/i.test(line),
+      (line) =>
+        line.includes('{{ACTIVATION_CODE}}') && /(?:https?:|file:|data:|ftp:|\/\/)/i.test(line),
     )
   ) {
     rejectNotReady();

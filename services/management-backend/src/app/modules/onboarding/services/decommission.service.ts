@@ -101,7 +101,6 @@ export class DecommissionService implements DecommissionIntentPort {
     if (
       !state ||
       !b?.activationId ||
-      a.legacyReservation ||
       b.generation !== a.generation ||
       b.enrollmentId !== a.enrollmentId ||
       b.platform !== a.platform ||

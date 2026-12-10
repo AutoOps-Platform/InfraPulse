@@ -53,7 +53,7 @@ export const timeoutScheduler: Scheduler = {
 @Injectable()
 export class OnboardingRuntime {
   readonly accountId: string;
-  readonly region: 'ap-southeast-1';
+  readonly region: string;
   readonly verifier: MetricVerifierPort;
   readonly command: CommandFactory;
   readonly presetMatches: PresetMatcher;
@@ -65,7 +65,7 @@ export class OnboardingRuntime {
 
   constructor(init: {
     accountId: string;
-    region: 'ap-southeast-1';
+    region: string;
     verifier: MetricVerifierPort;
     command: CommandFactory;
     presetMatches?: PresetMatcher;
@@ -143,7 +143,6 @@ export interface AttemptSnapshot {
   command: AgentCommand | null;
   observation: CommandObservation | null;
   previousCommand: PreviousCommand | null;
-  legacyReservation: boolean;
   agent: AgentMetadata;
   disposition: 'Created' | 'Existing';
 }
@@ -216,6 +215,9 @@ export type Transition =
       };
     };
 
+const UUID_RE = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const NODE_ID_RE = /^mi-[a-f0-9]{17}$/;
+
 export function currentBinding(a: AttemptSnapshot): boolean {
   const b = a.binding;
   return (
@@ -239,10 +241,8 @@ export function verifiedEvidence(
   const o = a.observation;
   if (
     !currentBinding(a) ||
-    !c ||
-    c.kind !== 'Configure' ||
-    !o ||
-    o.status !== 'Success' ||
+    c?.kind !== 'Configure' ||
+    o?.status !== 'Success' ||
     !isoTime(o.finishedAt) ||
     !o.resources ||
     !e ||
@@ -259,6 +259,7 @@ export function verifiedEvidence(
     return false;
   }
 
+  const finishedMs = Date.parse(o.finishedAt);
   for (const key of ['cpu', 'memory', 'disk', 'network'] as const) {
     const points = e.groups[key];
     if (
@@ -268,7 +269,7 @@ export function verifiedEvidence(
       points.some(
         (p) =>
           !validTime(p) ||
-          +p < Date.parse(o.finishedAt!) ||
+          +p < finishedMs ||
           (fresh && +p < +now - 300_000) ||
           +p > +now + 30_000 ||
           +p > +e.queriedAt + 30_000,
@@ -296,7 +297,8 @@ export function decide(a: AttemptSnapshot, e: SafeReceipt, now: Date): Transitio
     e.generation !== a.generation ||
     e.enrollmentId !== a.enrollmentId ||
     ['Retired', 'Decommissioning', 'CleanupRequired'].includes(a.stage) ||
-    ['Failed', 'Expired'].includes(a.state)
+    a.state === 'Failed' ||
+    a.state === 'Expired'
   ) {
     return ignored;
   }
@@ -310,7 +312,7 @@ export function decide(a: AttemptSnapshot, e: SafeReceipt, now: Date): Transitio
     state: a.state,
     stage: a.stage,
     errorCode: a.errorCode,
-    nextRunAt: new Date(+now + (['Success', 'Verifying'].includes(a.state) ? 60_000 : 30_000)),
+    nextRunAt: new Date(+now + (a.state === 'Success' || a.state === 'Verifying' ? 60_000 : 30_000)),
     patch: {},
     ...patch,
   });
@@ -328,7 +330,7 @@ export function decide(a: AttemptSnapshot, e: SafeReceipt, now: Date): Transitio
       ? a.registrationDeadline
       : a.state === 'Verifying'
         ? a.verificationDeadline
-        : ['Registered', 'Configuring'].includes(a.state)
+        : a.state === 'Registered' || a.state === 'Configuring'
           ? a.configurationDeadline
           : null;
 
@@ -355,7 +357,7 @@ export function decide(a: AttemptSnapshot, e: SafeReceipt, now: Date): Transitio
     case 'ActivationFound':
       if (
         a.state !== 'Pending' ||
-        !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(e.activationId) ||
+        !UUID_RE.test(e.activationId) ||
         !validTime(e.expiresAt) ||
         +e.expiresAt > +a.createdAt + 3_600_000 ||
         (a.activationId !== null && a.activationId !== e.activationId)
@@ -374,7 +376,7 @@ export function decide(a: AttemptSnapshot, e: SafeReceipt, now: Date): Transitio
         a.state !== 'Pending' ||
         a.stage !== 'AwaitingRegistration' ||
         e.activationId !== a.activationId ||
-        !/^mi-[a-f0-9]{17}$/.test(e.nodeId)
+        !NODE_ID_RE.test(e.nodeId)
       ) {
         return ignored;
       }
@@ -405,8 +407,7 @@ export function decide(a: AttemptSnapshot, e: SafeReceipt, now: Date): Transitio
     case 'CommandObserved': {
       const o = e.observation;
       if (
-        !a.command ||
-        a.command.kind !== 'Configure' ||
+        a.command?.kind !== 'Configure' ||
         !currentBinding(a) ||
         (a.observation?.commandId && o.commandId !== a.observation.commandId)
       ) {
@@ -448,7 +449,7 @@ export function decide(a: AttemptSnapshot, e: SafeReceipt, now: Date): Transitio
     case 'Verified':
     case 'Observed': {
       if (
-        !['Verifying', 'Success'].includes(a.state) ||
+        (a.state !== 'Verifying' && a.state !== 'Success') ||
         !verifiedEvidence(a, e.evidence, now, e.kind === 'Verified')
       ) {
         return ignored;
@@ -456,13 +457,14 @@ export function decide(a: AttemptSnapshot, e: SafeReceipt, now: Date): Transitio
       const latest = Math.min(
         ...Object.values(e.evidence.groups).map((pts) => Math.max(...pts.map(Number))),
       );
+      const age = +now - latest;
       return base({
         state: 'Success',
         stage: 'Complete',
         errorCode: null,
         patch: e.kind === 'Verified' ? { verifiedObservation: e.evidence } : {},
         monitoring: {
-          health: +now - latest <= 300_000 ? 'Fresh' : +now - latest <= 900_000 ? 'Stale' : 'Offline',
+          health: age <= 300_000 ? 'Fresh' : age <= 900_000 ? 'Stale' : 'Offline',
           lastObservedSampleAt: new Date(Math.max(latest, +(a.binding!.lastObservedSampleAt ?? 0))),
           lastSuccessfulQueryAt: e.evidence.queriedAt,
         },

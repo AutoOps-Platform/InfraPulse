@@ -27,7 +27,6 @@
     "db:seed": "node scripts/seed-db.ts"
   },
   "dependencies": {
-    "@aws-sdk/client-cloudwatch": "3.1171.0",
     "@aws-sdk/client-s3": "^3.1175.0",
     "@aws-sdk/client-ssm": "3.1171.0",
     "@aws-sdk/credential-provider-http": "3.972.86",
@@ -41,11 +40,11 @@
     "class-transformer": "0.5.1",
     "class-validator": "0.15.1",
     "jose": "6.2.14",
-    "jsonc-parser": "3.3.1",
     "pg": "8.23.1",
     "prisma": "7.10.1",
     "reflect-metadata": "^0.2.2",
-    "rxjs": "^7.8.1"
+    "rxjs": "^7.8.1",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@nestjs/cli": "12.0.11",

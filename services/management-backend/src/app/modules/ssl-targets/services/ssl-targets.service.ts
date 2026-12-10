@@ -9,7 +9,7 @@ import {
 import type { SslTarget } from '../../../../generated/prisma/client.js';
 import type { AmpRemoteWriteFn, AmpWriteSample } from '../../../../integrations/aws/amp-remote-write.js';
 import { ApiError } from '../../../common/errors.js';
-import { inventoryId, isSafeText } from '../../../common/pagination.js';
+import { inventoryId, isSafeText, replaceControlChars } from '../../../common/pagination.js';
 import { PrismaService, throwDatabaseError } from '../../../prisma/prisma.service.js';
 import { AuditService } from '../../audit/services/audit.service.js';
 import type { UserPrincipal } from '../../auth/guards/auth.guard.js';
@@ -30,10 +30,7 @@ const INITIAL_DELAY_MS = 5_000;
 const PROBE_CONCURRENCY = 4;
 
 function cleanLabel(value: string | null | undefined, fallback: string): string {
-  const text = [...(value ?? '')]
-    .map((ch) => (ch.charCodeAt(0) < 0x20 || ch.charCodeAt(0) === 0x7f ? ' ' : ch))
-    .join('')
-    .trim();
+  const text = replaceControlChars(value ?? '').trim();
   return (text || fallback).slice(0, 200);
 }
 

@@ -1,6 +1,7 @@
 import { lookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
 import { connect, type PeerCertificate } from 'node:tls';
+import { replaceControlChars } from '../../../common/pagination.js';
 import { Injectable } from '@nestjs/common';
 
 export interface TlsProbeSuccess {
@@ -114,11 +115,7 @@ function sanitizeError(err: unknown): string {
     if (typeof code === 'string' && /^[A-Z0-9_]{1,64}$/.test(code)) return code;
     const message = (err as { message?: unknown }).message;
     if (typeof message === 'string' && message.trim()) {
-      return [...message]
-        .map((ch) => (ch.charCodeAt(0) < 0x20 || ch.charCodeAt(0) === 0x7f ? ' ' : ch))
-        .join('')
-        .trim()
-        .slice(0, 200);
+      return replaceControlChars(message).trim().slice(0, 200);
     }
   }
   return 'TLS_PROBE_FAILED';

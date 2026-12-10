@@ -3,6 +3,9 @@ import { AwsModule } from '../../../integrations/aws/aws.module.js';
 import { AuditModule } from '../audit/audit.module.js';
 import { ServersModule } from '../servers/servers.module.js';
 import { OnboardingController } from './controllers/onboarding.controller.js';
+import { DecommissionRepository } from './repositories/decommission.repository.js';
+import { OnboardingIntentRepository } from './repositories/onboarding-intent.repository.js';
+import { OnboardingQueueRepository } from './repositories/onboarding-queue.repository.js';
 import {
   OnboardingRepository,
   type PresetMatcher,
@@ -22,7 +25,7 @@ import {
 export interface ProtectedOnboardingRuntime {
   awsModule: DynamicModule;
   accountId: string;
-  region: 'ap-southeast-1';
+  region: string;
   verifier: MetricVerifierPort;
   command: CommandFactory;
   presetMatches: PresetMatcher;
@@ -44,7 +47,7 @@ export class OnboardingModule {
       typeof runtime.presetMatches !== 'function' ||
       typeof runtime.verifier.verify !== 'function' ||
       !/^\d{12}$/.test(runtime.accountId) ||
-      runtime.region !== 'ap-southeast-1'
+      !/^[a-z]{2}-[a-z]+-\d$/.test(runtime.region)
     ) {
       throw new Error('Protected onboarding runtime required.');
     }
@@ -55,6 +58,9 @@ export class OnboardingModule {
       controllers: [OnboardingController],
       providers: [
         { provide: OnboardingRuntime, useValue: new OnboardingRuntime(runtime) },
+        OnboardingIntentRepository,
+        OnboardingQueueRepository,
+        DecommissionRepository,
         OnboardingRepository,
         DecommissionService,
         OnboardingWorker,

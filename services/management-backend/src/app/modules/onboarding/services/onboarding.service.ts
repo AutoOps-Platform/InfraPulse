@@ -40,12 +40,11 @@ export interface OnboardingServiceOptions {
   assets?: BootstrapAssetsPort;
   decommission?: DecommissionIntentPort;
   clock?: Clock;
+  region?: string;
 }
 
 function requireAdmin(actor: VerifiedActor): IntentActor {
-  if (!actor || actor.kind !== 'user' || actor.role !== 'Admin') {
-    throw new ApiError('forbidden');
-  }
+  if (!actor || actor.kind !== 'user' || actor.role !== 'Admin') throw new ApiError('forbidden');
   return {
     issuer: actor.issuer,
     subject: actor.subject,
@@ -67,6 +66,7 @@ function validateIntent(serverId: string, intent: BootstrapIntent, retry = false
 @Injectable()
 export class OnboardingService {
   private readonly clock: Clock;
+  private readonly region: string;
   private readonly assetsPort?: BootstrapAssetsPort;
   private readonly bootstrapUrlTtlSeconds: number;
   private readonly decommissionPort?: DecommissionIntentPort;
@@ -79,6 +79,7 @@ export class OnboardingService {
     @Optional() decommission?: DecommissionService,
   ) {
     this.clock = runtime?.clock ?? systemClock;
+    this.region = runtime?.region ?? 'ap-southeast-1';
     this.assetsPort = runtime?.bootstrapAssets;
     this.bootstrapUrlTtlSeconds = runtime?.bootstrapUrlTtlSeconds ?? 1800;
     this.decommissionPort = decommission;
@@ -93,6 +94,7 @@ export class OnboardingService {
     const service = new OnboardingService(store, worker, servers);
     Object.assign(service, {
       clock: options.clock ?? systemClock,
+      region: options.region ?? 'ap-southeast-1',
       assetsPort: options.assets,
       decommissionPort: options.decommission,
     });
@@ -100,9 +102,11 @@ export class OnboardingService {
   }
 
   async progress(serverId: string): Promise<OnboardingProgress> {
-    const server = await this.servers.get(serverId);
-    const current = await this.store.current(serverId);
-    const availability = this.assetsPort?.availability(server.os as 'linux' | 'windows') ?? {
+    const [server, current] = await Promise.all([
+      this.servers.get(serverId),
+      this.store.current(serverId),
+    ]);
+    const availability = this.assetsPort?.availability(server.os as Platform) ?? {
       available: false,
       configurationVersion: null,
       reason: 'release_missing' as const,
@@ -141,7 +145,7 @@ export class OnboardingService {
           platform: os,
           activationId: serverId,
           activationCode: 'PreflightOnly',
-          region: 'ap-southeast-1',
+          region: this.region,
           presetHash: assets.presetHash,
         },
         assets,
@@ -172,13 +176,9 @@ export class OnboardingService {
       configurationVersion: assets.configurationVersion,
     };
 
-    let attempt = await this.store.consumePreparedBootstrap(
-      serverId,
-      identity,
-      durable,
-      this.clock.now(),
-    );
-    attempt ??= await this.store.recordIntent(serverId, identity, durable, this.clock.now());
+    let attempt =
+      (await this.store.consumePreparedBootstrap(serverId, identity, durable, this.clock.now())) ??
+      (await this.store.recordIntent(serverId, identity, durable, this.clock.now()));
     if (attempt.disposition !== 'Created') throw new ApiError('secret_already_issued');
 
     if (
@@ -198,7 +198,8 @@ export class OnboardingService {
       attempt.leaseOwner,
       this.clock.now(),
     );
-    if (!leased || !leased.registrationDeadline) throw new ApiError('conflict');
+    if (!leased?.registrationDeadline) throw new ApiError('conflict');
+    const deadline = leased.registrationDeadline;
     attempt = leased;
 
     const result = await this.worker.createActivationOnce({
@@ -206,7 +207,7 @@ export class OnboardingService {
       enrollmentId: attempt.enrollmentId,
       generation: attempt.generation,
       platform: attempt.platform,
-      expiresAt: attempt.registrationDeadline!,
+      expiresAt: deadline,
     });
     if (result.kind !== 'Known') {
       await this.reconcile(
@@ -221,7 +222,7 @@ export class OnboardingService {
       if (
         !isUuid(result.id) ||
         !(result.expiresAt instanceof Date) ||
-        +result.expiresAt !== +attempt.registrationDeadline!
+        +result.expiresAt !== +deadline
       ) {
         throw new Error();
       }
@@ -233,7 +234,7 @@ export class OnboardingService {
           platform: attempt.platform,
           activationId: result.id,
           activationCode: result.code,
-          region: 'ap-southeast-1',
+          region: this.region,
           presetHash: attempt.presetHash,
         },
         assets,
@@ -244,11 +245,7 @@ export class OnboardingService {
       throw new ApiError('provisioning_not_ready');
     }
 
-    return {
-      attempt,
-      activation: { id: result.id, expiresAt: result.expiresAt },
-      attachment,
-    };
+    return { attempt, activation: { id: result.id, expiresAt: result.expiresAt }, attachment };
   }
 
   private async commitActivation(
@@ -308,8 +305,7 @@ export class OnboardingService {
     actor: VerifiedActor,
   ): Promise<BootstrapLink> {
     const { attempt, activation, attachment } = await this.prepareBootstrap(serverId, intent, actor);
-    const ext = attempt.platform === 'linux' ? 'sh' : 'ps1';
-    const key = `bootstrap/${serverId}/${attempt.id}/${randomUUID()}.${ext}`;
+    const key = `bootstrap/${serverId}/${attempt.id}/${randomUUID()}.${attempt.platform === 'linux' ? 'sh' : 'ps1'}`;
     let publishedUrl: string;
     let publishedExpiresAt: Date;
 
@@ -368,12 +364,7 @@ export class OnboardingService {
       nextRunAt: new Date(+now + 30_000),
       patch: {},
     };
-    await this.store.commitTransition(
-      attempt.id,
-      attempt.generation,
-      attempt.leaseVersion,
-      transition,
-    );
+    await this.store.commitTransition(attempt.id, attempt.generation, attempt.leaseVersion, transition);
   }
 
   async retry(
@@ -383,7 +374,7 @@ export class OnboardingService {
   ): Promise<OnboardingProgress> {
     validateIntent(serverId, intent, true);
     const identity = requireAdmin(actor);
-    if (!['retry-config', 'regenerate-unused'].includes(intent.mode)) {
+    if (intent.mode !== 'retry-config' && intent.mode !== 'regenerate-unused') {
       throw new ApiError('invalid_request');
     }
     const previous = await this.store.current(serverId);
@@ -410,12 +401,8 @@ export class OnboardingService {
 
   private async regenerate(attempt: AttemptSnapshot): Promise<void> {
     const source = await this.store.regenerationSource(attempt);
-    if (!source || !source.registrationDeadline || !attempt.leaseOwner) {
-      await this.store.finishUnusedRegeneration(
-        attempt,
-        { kind: 'CleanupRequired' },
-        this.clock.now(),
-      );
+    if (!source?.registrationDeadline || !attempt.leaseOwner) {
+      await this.store.finishUnusedRegeneration(attempt, { kind: 'CleanupRequired' }, this.clock.now());
       return;
     }
 
@@ -434,11 +421,7 @@ export class OnboardingService {
     await this.store.finishUnusedRegeneration(
       fenced,
       outcome.kind === 'DeletedUnused'
-        ? {
-            kind: 'DeletedUnused',
-            activationId: outcome.activationId,
-            sourceAttemptId: source.id,
-          }
+        ? { kind: 'DeletedUnused', activationId: outcome.activationId, sourceAttemptId: source.id }
         : outcome.kind === 'DeniedAbsent'
           ? { kind: 'DeniedAbsent', sourceAttemptId: source.id }
           : { kind: 'CleanupRequired' },

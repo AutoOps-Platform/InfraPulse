@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ApiError } from '../../common/errors.js';
 import { AiopsIncidentsService } from './services/aiops-incidents.service.js';
+import { AiopsProxyService } from './services/aiops-proxy.service.js';
+import { AiopsSettingsService } from './services/aiops-settings.service.js';
 import {
   AiopsServiceOnly,
   AuthenticationGuard,
@@ -106,7 +108,6 @@ describe('AiopsIncidentsService', () => {
 
   it('persists Tab 1 + Tab 2 settings to AWS SSM, hot-reloads aiops-server, and appends audit log', async () => {
     const prisma = { $transaction: vi.fn((fn: (tx: unknown) => unknown) => fn({})) };
-    const repo = {};
     const audit = { append: vi.fn(async () => undefined) };
     const ssmMock = {
       isConfigured: vi.fn(() => true),
@@ -150,9 +151,10 @@ describe('AiopsIncidentsService', () => {
     };
 
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
-      const target = String(url);
+      const target = typeof url === 'string' ? url : url instanceof URL ? url.href : url.url;
       if (target.endsWith('/api/v1/settings/runtime') && init?.method === 'PUT') {
-        const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+        const rawBody = typeof init.body === 'string' ? init.body : '{}';
+        const body = JSON.parse(rawBody) as Record<string, unknown>;
         currentUpstream = { ...currentUpstream, ...body };
         return new Response(JSON.stringify(currentUpstream), { status: 200 });
       }
@@ -166,10 +168,11 @@ describe('AiopsIncidentsService', () => {
     });
 
     try {
-      const service = new AiopsIncidentsService(
+      const proxy = new AiopsProxyService();
+      const service = new AiopsSettingsService(
         prisma as never,
-        repo as never,
         audit as never,
+        proxy,
         ssmMock,
       );
 
@@ -253,16 +256,20 @@ describe('AuthenticationGuard internal AIOps service token', () => {
     const nonces = { reserve: vi.fn(async () => undefined) };
     const guard = new AuthenticationGuard(verifier as never, nonces as never, 'super-secret-token');
 
-    const c1 = makeContext(DummyController.prototype.aiopsOnly, 'Bearer super-secret-token');
+    const aiopsOnlyHandler = Object.getOwnPropertyDescriptor(DummyController.prototype, 'aiopsOnly')!.value as (...args: unknown[]) => unknown;
+    const sharedReadHandler = Object.getOwnPropertyDescriptor(DummyController.prototype, 'sharedRead')!.value as (...args: unknown[]) => unknown;
+    const adminOnlyHandler = Object.getOwnPropertyDescriptor(DummyController.prototype, 'adminOnly')!.value as (...args: unknown[]) => unknown;
+
+    const c1 = makeContext(aiopsOnlyHandler, 'Bearer super-secret-token');
     expect(await guard.canActivate(c1.ctx as never)).toBe(true);
 
-    const c2 = makeContext(DummyController.prototype.sharedRead, 'Bearer super-secret-token');
+    const c2 = makeContext(sharedReadHandler, 'Bearer super-secret-token');
     expect(await guard.canActivate(c2.ctx as never)).toBe(true);
 
-    const c3 = makeContext(DummyController.prototype.adminOnly, 'Bearer super-secret-token');
+    const c3 = makeContext(adminOnlyHandler, 'Bearer super-secret-token');
     await expect(guard.canActivate(c3.ctx as never)).rejects.toMatchObject({ code: 'unauthorized' });
 
-    const c4 = makeContext(DummyController.prototype.aiopsOnly, 'Bearer wrong-token');
+    const c4 = makeContext(aiopsOnlyHandler, 'Bearer wrong-token');
     await expect(guard.canActivate(c4.ctx as never)).rejects.toMatchObject({ code: 'unauthorized' });
   });
 });

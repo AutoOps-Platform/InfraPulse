@@ -52,7 +52,7 @@ export type { MetricVerifierPort } from './metric-verifier.service.js';
 
 export interface ReconcilerOptions {
   accountId: string;
-  region: 'ap-southeast-1';
+  region: string;
   clock: Clock;
   scheduler: Scheduler;
   verifier: MetricVerifierPort;
@@ -92,7 +92,7 @@ export class OnboardingWorker implements OnModuleInit, OnModuleDestroy {
     runtime: OnboardingRuntime,
     @Optional() decommission?: DecommissionService,
   ) {
-    if (!/^\d{12}$/.test(runtime.accountId) || runtime.region !== 'ap-southeast-1') {
+    if (!/^\d{12}$/.test(runtime.accountId) || !/^[a-z]{2}-[a-z]+-\d$/.test(runtime.region)) {
       throw new Error('Invalid onboarding runtime.');
     }
     this.options = {
@@ -115,15 +115,7 @@ export class OnboardingWorker implements OnModuleInit, OnModuleDestroy {
     const worker = new OnboardingWorker(
       store as OnboardingRepository,
       aws,
-      new OnboardingRuntime({
-        accountId: options.accountId,
-        region: options.region,
-        clock: options.clock,
-        scheduler: options.scheduler,
-        verifier: options.verifier,
-        command: options.command,
-        jitter: options.jitter,
-      }),
+      new OnboardingRuntime(options),
       options.decommission,
     );
     Object.assign(worker, { options });
@@ -260,256 +252,288 @@ export class OnboardingWorker implements OnModuleInit, OnModuleDestroy {
       if (available <= 0) return result;
       const rows = (await this.store.claimDue(available, this.owner, now)).slice(0, available);
       result.claimed = rows.length;
-
-      await Promise.all(
-        rows.map(async (initial) => {
-          let a = initial;
-          try {
-            if (this.stopped) {
-              result.fenced++;
-              return;
-            }
-            if (a.intent === 'decommission') {
-              const service = this.options.decommission;
-              if (!service) throw new Error();
-              let previous: CommandObservation | null = null;
-              if (!a.command && a.previousCommand) {
-                previous = await this.bounded((s) =>
-                  this.aws.readCommand(
-                    a.previousCommand!.command,
-                    a.previousCommand!.observation?.commandId ?? null,
-                    s,
-                  ),
-                );
-              }
-              const action = await service.reconcileDecommission(a, now, previous);
-              if (!action) {
-                result.applied++;
-                return;
-              }
-              let outcome: CleanupResult;
-              try {
-                outcome = await this.bounded(
-                  async (s) => {
-                    if (action.operation === 'Send') {
-                      return { operation: 'Send', result: await this.aws.sendCommand(action.command!, s) };
-                    }
-                    if (action.operation === 'Read') {
-                      return {
-                        operation: 'Read',
-                        result: await this.aws.readCommand(
-                          action.command!,
-                          action.attempt.observation?.commandId ?? null,
-                          s,
-                        ),
-                      };
-                    }
-                    return { operation: 'Deregister', result: await this.aws.deregisterNode(action.node, s) };
-                  },
-                  Math.min(10_000, Math.max(1, +action.deadline - +this.options.clock.now())),
-                );
-              } catch {
-                outcome =
-                  action.operation === 'Read'
-                    ? {
-                        operation: 'Read',
-                        result: unknownCommand(action.attempt.observation?.commandId ?? null),
-                      }
-                    : { operation: action.operation, result: { kind: 'Ambiguous', code: 'timeout' } };
-              }
-              if (this.stopped) {
-                result.fenced++;
-                return;
-              }
-              const committed = await service.accept(action, outcome, this.options.clock.now());
-              result[committed === 'Applied' ? 'applied' : 'fenced']++;
-              return;
-            }
-
-            let receipt: SafeReceipt;
-            let metricAt: Date | null = null;
-            let healthy: HealthyQueryEvidence | null = null;
-            const poll = () => this.event(a, { kind: 'Poll' });
-            const preflight = decide(a, poll(), now);
-            if (preflight.kind === 'Ignored') {
-              result.fenced++;
-              return;
-            }
-
-            if (
-              preflight.state === 'Failed' ||
-              preflight.state === 'Expired' ||
-              preflight.stage === 'CleanupRequired'
-            ) {
-              receipt = poll();
-            } else if (a.state === 'Pending') {
-              receipt = await this.registration(a);
-            } else if (a.state === 'Registered' && !a.command) {
-              const command = this.options.command(a, 'Configure');
-              let previous: CommandObservation | null = null;
-              if (a.previousCommand) {
-                previous = await this.bounded((s) =>
-                  this.aws.readCommand(
-                    a.previousCommand!.command,
-                    a.previousCommand!.observation?.commandId ?? null,
-                    s,
-                  ),
-                );
-              }
-              if (!command || a.legacyReservation || (a.previousCommand && !terminalCommand(previous))) {
-                receipt = this.event(a, { kind: 'Failure', code: 'cleanup_required', transient: true });
-              } else {
-                const leased = await this.store.beginCommand(
-                  a,
-                  command,
-                  previous,
-                  this.options.clock.now(),
-                );
-                if (!leased) {
-                  result.fenced++;
-                  return;
-                }
-                a = leased;
-                let id: string | null = null;
-                try {
-                  const sent = await this.bounded((s) => this.aws.sendCommand(command, s));
-                  if (sent.kind === 'Known') id = sent.commandId;
-                } catch {
-                  /* durable once-only intent remains */
-                }
-                receipt = this.event(a, {
-                  kind: 'CommandObserved',
-                  observation: unknownCommand(id),
-                  agent: null,
-                });
-              }
-            } else if (a.state === 'Configuring' || a.state === 'Registered') {
-              if (!a.command) {
-                receipt = this.event(a, { kind: 'Failure', code: 'configuration_failed', transient: false });
-              } else {
-                const observation = await this.bounded((s) =>
-                  this.aws.readCommand(a.command!, a.observation?.commandId ?? null, s),
-                );
-                let agent: AgentMetadata | null = null;
-                if (a.binding?.activationId) {
-                  try {
-                    agent = await this.bounded((s) =>
-                      this.aws.observeNode(
-                        {
-                          nodeId: a.binding!.nodeId,
-                          activationId: a.binding!.activationId!,
-                          serverId: a.serverId,
-                          enrollmentId: a.enrollmentId,
-                          platform: a.platform,
-                        },
-                        s,
-                      ),
-                    );
-                  } catch {
-                    /* no fabricated metadata */
-                  }
-                }
-                if (observation.cloudWatchVersion !== null || observation.serviceState !== null) {
-                  agent = {
-                    ...(agent ?? a.agent),
-                    cloudWatchVersion: observation.cloudWatchVersion,
-                    cloudWatchServiceState: observation.serviceState,
-                  };
-                }
-                receipt = this.event(a, { kind: 'CommandObserved', observation, agent });
-              }
-            } else {
-              const previousPoll =
-                a.retryCursor && /^metric\.\d{13}$/.test(a.retryCursor)
-                  ? Number(a.retryCursor.slice(7))
-                  : 0;
-              if (previousPoll + 60_000 > +now || !a.observation) {
-                receipt = poll();
-              } else {
-                metricAt = this.options.clock.now();
-                const v = await this.bounded((s) =>
-                  this.options.verifier.verify(a, a.observation!, metricAt!, s),
-                );
-                if (v.kind === 'Verified' || v.kind === 'Observed') {
-                  receipt = this.event(a, {
-                    kind: a.state === 'Success' ? 'Observed' : 'Verified',
-                    evidence: v.evidence,
-                  });
-                } else if (v.kind === 'HealthyQuery') {
-                  healthy = v;
-                  receipt = poll();
-                } else {
-                  receipt = this.event(a, { kind: 'QueryFailed' });
-                }
-              }
-            }
-
-            if (this.stopped) {
-              result.fenced++;
-              return;
-            }
-            const at = this.options.clock.now();
-            const t = decide(a, receipt, at);
-            if (t.kind === 'Apply') {
-              if (healthy && a.binding) {
-                t.monitoring = observeHealthyQuery(
-                  a.binding,
-                  healthy.queriedAt,
-                  healthy.lastObservedSampleAt,
-                  at,
-                );
-              } else if (
-                t.monitoring &&
-                (receipt.kind === 'Verified' || receipt.kind === 'Observed') &&
-                a.binding
-              ) {
-                t.monitoring = observeHealthyQuery(
-                  a.binding,
-                  receipt.evidence.queriedAt,
-                  t.monitoring.lastObservedSampleAt,
-                  at,
-                );
-              }
-              if (metricAt) {
-                t.patch.retryCursor = `metric.${+metricAt}`;
-                if (t.nextRunAt) {
-                  t.nextRunAt = new Date(Math.max(+t.nextRunAt, +metricAt + 60_000));
-                }
-              }
-              const jitter = this.options.jitter?.() ?? Math.floor(Math.random() * 1001);
-              if (t.nextRunAt) {
-                t.nextRunAt = new Date(
-                  +t.nextRunAt + Math.max(0, Math.min(1000, Number.isFinite(jitter) ? jitter : 0)),
-                );
-              }
-            }
-
-            const committed = await this.store.commitTransition(a.id, a.generation, a.leaseVersion, t);
-            result[committed === 'Applied' ? 'applied' : 'fenced']++;
-          } catch {
-            try {
-              const t = decide(
-                a,
-                this.event(a, {
-                  kind: ['Success', 'Verifying'].includes(a.state) ? 'QueryFailed' : 'Poll',
-                }),
-                this.options.clock.now(),
-              );
-              await this.store.commitTransition(a.id, a.generation, a.leaseVersion, t);
-            } catch {
-              /* lease will expire without discarding intent */
-            }
-            result.errors++;
-          }
-        }),
-      );
+      await Promise.all(rows.map((a) => this.processAttempt(a, now, result)));
     } catch {
       result.errors++;
     }
     return result;
   }
 
-  private async registration(a: LeasedAttempt): Promise<SafeReceipt> {
+  private async processAttempt(
+    initial: LeasedAttempt,
+    now: Date,
+    result: RunSummary,
+  ): Promise<void> {
+    let a = initial;
+    try {
+      if (this.stopped) {
+        result.fenced++;
+        return;
+      }
+      if (a.intent === 'decommission') {
+        await this.processDecommission(a, now, result);
+        return;
+      }
+
+      const poll = () => this.event(a, { kind: 'Poll' });
+      const preflight = decide(a, poll(), now);
+      if (preflight.kind === 'Ignored') {
+        result.fenced++;
+        return;
+      }
+
+      let receipt: SafeReceipt;
+      let metricAt: Date | null = null;
+      let healthy: HealthyQueryEvidence | null = null;
+
+      if (
+        preflight.state === 'Failed' ||
+        preflight.state === 'Expired' ||
+        preflight.stage === 'CleanupRequired'
+      ) {
+        receipt = poll();
+      } else if (a.state === 'Pending') {
+        receipt = await this.reconcileRegistration(a);
+      } else if (a.state === 'Registered' && !a.command) {
+        const outcome = await this.dispatchConfigure(a);
+        if (!outcome) {
+          result.fenced++;
+          return;
+        }
+        a = outcome.attempt;
+        receipt = outcome.receipt;
+      } else if (a.state === 'Configuring' || a.state === 'Registered') {
+        receipt = await this.pollCommand(a);
+      } else {
+        const res = await this.verifyMetrics(a, now);
+        receipt = res.receipt;
+        metricAt = res.metricAt;
+        healthy = res.healthy;
+      }
+
+      if (this.stopped) {
+        result.fenced++;
+        return;
+      }
+      const at = this.options.clock.now();
+      const transition = decide(a, receipt, at);
+      if (transition.kind === 'Apply') {
+        if (healthy && a.binding) {
+          transition.monitoring = observeHealthyQuery(
+            a.binding,
+            healthy.queriedAt,
+            healthy.lastObservedSampleAt,
+            at,
+          );
+        } else if (
+          transition.monitoring &&
+          (receipt.kind === 'Verified' || receipt.kind === 'Observed') &&
+          a.binding
+        ) {
+          transition.monitoring = observeHealthyQuery(
+            a.binding,
+            receipt.evidence.queriedAt,
+            transition.monitoring.lastObservedSampleAt,
+            at,
+          );
+        }
+        if (metricAt) {
+          transition.patch.retryCursor = `metric.${+metricAt}`;
+          if (transition.nextRunAt) {
+            transition.nextRunAt = new Date(Math.max(+transition.nextRunAt, +metricAt + 60_000));
+          }
+        }
+        if (transition.nextRunAt) {
+          const rawJitter = this.options.jitter?.() ?? Math.floor(Math.random() * 1001);
+          const jitter = Math.max(0, Math.min(1000, Number.isFinite(rawJitter) ? rawJitter : 0));
+          transition.nextRunAt = new Date(+transition.nextRunAt + jitter);
+        }
+      }
+
+      const committed = await this.store.commitTransition(a.id, a.generation, a.leaseVersion, transition);
+      result[committed === 'Applied' ? 'applied' : 'fenced']++;
+    } catch {
+      try {
+        const t = decide(
+          a,
+          this.event(a, {
+            kind: a.state === 'Success' || a.state === 'Verifying' ? 'QueryFailed' : 'Poll',
+          }),
+          this.options.clock.now(),
+        );
+        await this.store.commitTransition(a.id, a.generation, a.leaseVersion, t);
+      } catch {
+        /* lease will expire without discarding intent */
+      }
+      result.errors++;
+    }
+  }
+
+  private async processDecommission(
+    a: LeasedAttempt,
+    now: Date,
+    result: RunSummary,
+  ): Promise<void> {
+    const service = this.options.decommission;
+    if (!service) throw new Error();
+    let previous: CommandObservation | null = null;
+    if (!a.command && a.previousCommand) {
+      previous = await this.bounded((s) =>
+        this.aws.readCommand(
+          a.previousCommand!.command,
+          a.previousCommand!.observation?.commandId ?? null,
+          s,
+        ),
+      );
+    }
+    const action = await service.reconcileDecommission(a, now, previous);
+    if (!action) {
+      result.applied++;
+      return;
+    }
+
+    let outcome: CleanupResult;
+    try {
+      const timeout = Math.min(10_000, Math.max(1, +action.deadline - +this.options.clock.now()));
+      outcome = await this.bounded(async (s) => {
+        if (action.operation === 'Send') {
+          return { operation: 'Send', result: await this.aws.sendCommand(action.command!, s) };
+        }
+        if (action.operation === 'Read') {
+          return {
+            operation: 'Read',
+            result: await this.aws.readCommand(
+              action.command!,
+              action.attempt.observation?.commandId ?? null,
+              s,
+            ),
+          };
+        }
+        return { operation: 'Deregister', result: await this.aws.deregisterNode(action.node, s) };
+      }, timeout);
+    } catch {
+      outcome =
+        action.operation === 'Read'
+          ? {
+              operation: 'Read',
+              result: unknownCommand(action.attempt.observation?.commandId ?? null),
+            }
+          : { operation: action.operation, result: { kind: 'Ambiguous', code: 'timeout' } };
+    }
+    if (this.stopped) {
+      result.fenced++;
+      return;
+    }
+    const committed = await service.accept(action, outcome, this.options.clock.now());
+    result[committed === 'Applied' ? 'applied' : 'fenced']++;
+  }
+
+  private async dispatchConfigure(
+    a: LeasedAttempt,
+  ): Promise<{ attempt: LeasedAttempt; receipt: SafeReceipt } | null> {
+    const command = this.options.command(a, 'Configure');
+    let previous: CommandObservation | null = null;
+    if (a.previousCommand) {
+      previous = await this.bounded((s) =>
+        this.aws.readCommand(
+          a.previousCommand!.command,
+          a.previousCommand!.observation?.commandId ?? null,
+          s,
+        ),
+      );
+    }
+    if (!command || (a.previousCommand && !terminalCommand(previous))) {
+      return {
+        attempt: a,
+        receipt: this.event(a, { kind: 'Failure', code: 'cleanup_required', transient: true }),
+      };
+    }
+    const leased = await this.store.beginCommand(a, command, previous, this.options.clock.now());
+    if (!leased) return null;
+
+    let id: string | null = null;
+    try {
+      const sent = await this.bounded((s) => this.aws.sendCommand(command, s));
+      if (sent.kind === 'Known') id = sent.commandId;
+    } catch {
+      /* durable once-only intent remains */
+    }
+    return {
+      attempt: leased,
+      receipt: this.event(leased, {
+        kind: 'CommandObserved',
+        observation: unknownCommand(id),
+        agent: null,
+      }),
+    };
+  }
+
+  private async pollCommand(a: LeasedAttempt): Promise<SafeReceipt> {
+    if (!a.command) {
+      return this.event(a, { kind: 'Failure', code: 'configuration_failed', transient: false });
+    }
+    const observation = await this.bounded((s) =>
+      this.aws.readCommand(a.command!, a.observation?.commandId ?? null, s),
+    );
+    let agent: AgentMetadata | null = null;
+    if (a.binding?.activationId) {
+      try {
+        agent = await this.bounded((s) =>
+          this.aws.observeNode(
+            {
+              nodeId: a.binding!.nodeId,
+              activationId: a.binding!.activationId!,
+              serverId: a.serverId,
+              enrollmentId: a.enrollmentId,
+              platform: a.platform,
+            },
+            s,
+          ),
+        );
+      } catch {
+        /* no fabricated metadata */
+      }
+    }
+    if (observation.cloudWatchVersion !== null || observation.serviceState !== null) {
+      agent = {
+        ...(agent ?? a.agent),
+        cloudWatchVersion: observation.cloudWatchVersion,
+        cloudWatchServiceState: observation.serviceState,
+      };
+    }
+    return this.event(a, { kind: 'CommandObserved', observation, agent });
+  }
+
+  private async verifyMetrics(
+    a: LeasedAttempt,
+    now: Date,
+  ): Promise<{ receipt: SafeReceipt; metricAt: Date | null; healthy: HealthyQueryEvidence | null }> {
+    const previousPoll =
+      a.retryCursor && /^metric\.\d{13}$/.test(a.retryCursor)
+        ? Number(a.retryCursor.slice(7))
+        : 0;
+    if (previousPoll + 60_000 > +now || !a.observation) {
+      return { receipt: this.event(a, { kind: 'Poll' }), metricAt: null, healthy: null };
+    }
+    const metricAt = this.options.clock.now();
+    const v = await this.bounded((s) => this.options.verifier.verify(a, a.observation!, metricAt, s));
+    if (v.kind === 'Verified' || v.kind === 'Observed') {
+      return {
+        receipt: this.event(a, {
+          kind: a.state === 'Success' ? 'Observed' : 'Verified',
+          evidence: v.evidence,
+        }),
+        metricAt,
+        healthy: null,
+      };
+    }
+    if (v.kind === 'HealthyQuery') {
+      return { receipt: this.event(a, { kind: 'Poll' }), metricAt, healthy: v };
+    }
+    return { receipt: this.event(a, { kind: 'QueryFailed' }), metricAt, healthy: null };
+  }
+
+  private async reconcileRegistration(a: LeasedAttempt): Promise<SafeReceipt> {
     const poll = this.event(a, { kind: 'Poll' });
     if (!a.activationId) {
       if (!a.registrationDeadline) return poll;

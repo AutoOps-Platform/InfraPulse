@@ -27,13 +27,17 @@ const rejectContract = (): never => {
   throw new MetricContractError();
 };
 
+const UUID_RE = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const NODE_ID_RE = /^mi-[a-f0-9]{17}$/;
+const ISO_MS_RE = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/;
+
 export function exact(value: unknown, keys: readonly string[]): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return rejectContract();
-  const record = value as Record<string, unknown>;
-  if (Object.keys(record).length !== keys.length || keys.some((k) => !Object.hasOwn(record, k))) {
+  const rec = value as Record<string, unknown>;
+  if (Object.keys(rec).length !== keys.length || keys.some((k) => !Object.hasOwn(rec, k))) {
     return rejectContract();
   }
-  return record;
+  return rec;
 }
 
 export const validTime = (value: unknown): value is Date =>
@@ -44,7 +48,7 @@ export const validTime = (value: unknown): value is Date =>
 
 export const isoTime = (value: unknown): value is string =>
   typeof value === 'string' &&
-  /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(value) &&
+  ISO_MS_RE.test(value) &&
   validTime(new Date(value)) &&
   new Date(value).toISOString() === value;
 
@@ -66,24 +70,20 @@ export function normalizeDimensions(items: Dimension[]): Dimension[] {
   return rows.sort((x, y) => x.name.localeCompare(y.name));
 }
 
-export function sameDimensions(a: Dimension[], b: Dimension[]): boolean {
-  return JSON.stringify(normalizeDimensions(a)) === JSON.stringify(normalizeDimensions(b));
-}
+export const sameDimensions = (a: Dimension[], b: Dimension[]): boolean =>
+  JSON.stringify(normalizeDimensions(a)) === JSON.stringify(normalizeDimensions(b));
 
-export function sameDimensionNames(a: Dimension[], b: Dimension[]): boolean {
-  const left = normalizeDimensions(a).map((d) => d.name);
-  const right = normalizeDimensions(b).map((d) => d.name);
-  return JSON.stringify(left) === JSON.stringify(right);
-}
+export const sameDimensionNames = (a: Dimension[], b: Dimension[]): boolean =>
+  JSON.stringify(normalizeDimensions(a).map((d) => d.name)) ===
+  JSON.stringify(normalizeDimensions(b).map((d) => d.name));
 
 export function assertBinding(contract: AwsContractBinding, b: BindingIdentity): void {
-  const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
   if (
     !b ||
-    !uuid.test(b.serverId) ||
-    !uuid.test(b.enrollmentId) ||
-    !uuid.test(b.activationId) ||
-    !/^mi-[a-f0-9]{17}$/.test(b.nodeId) ||
+    !UUID_RE.test(b.serverId) ||
+    !UUID_RE.test(b.enrollmentId) ||
+    !UUID_RE.test(b.activationId) ||
+    !NODE_ID_RE.test(b.nodeId) ||
     !Number.isInteger(b.generation) ||
     b.generation < 1 ||
     b.accountId !== contract.accountId ||
@@ -114,14 +114,21 @@ export function buildQueries(
   }
   for (const expected of preset.resources) {
     const found = resources.find((r) => r.id === expected.id);
-    if (!found || (found.kind !== undefined && found.kind !== expected.kind) || !sameDimensionNames(found.dimensions, expected.dimensions)) {
+    if (
+      !found ||
+      (found.kind !== undefined && found.kind !== expected.kind) ||
+      !sameDimensionNames(found.dimensions, expected.dimensions)
+    ) {
       rejectContract();
     }
   }
-  if (!METRIC_GROUPS.every((group) => preset.metrics.some((m) => m.group === group))) {
-    rejectContract();
-  }
+  if (!METRIC_GROUPS.every((g) => preset.metrics.some((m) => m.group === g))) rejectContract();
 
+  const builtins: Record<string, string> = {
+    '${ServerId}': binding.serverId,
+    '${ManagedNodeId}': binding.nodeId,
+    '${EnrollmentId}': binding.enrollmentId,
+  };
   return [...preset.metrics]
     .sort((a, b) => a.key.localeCompare(b.key))
     .map((metric, index) => ({
@@ -131,14 +138,10 @@ export function buildQueries(
       dimensions: metric.dimensions.map((d) => ({
         name: d.name,
         value:
-          d.value === '${ServerId}'
-            ? binding.serverId
-            : d.value === '${ManagedNodeId}'
-              ? binding.nodeId
-              : d.value === '${EnrollmentId}'
-                ? binding.enrollmentId
-                : resources.find((r) => r.id === metric.resourceId)?.dimensions.find((x) => x.name === d.name)?.value ??
-                  rejectContract(),
+          builtins[d.value] ??
+          resources.find((r) => r.id === metric.resourceId)?.dimensions.find((x) => x.name === d.name)
+            ?.value ??
+          rejectContract(),
       })),
     }));
 }
@@ -181,12 +184,8 @@ export function observeHealthyQuery(
   sampleAt: Date | null,
   now: Date,
 ): MonitoringSnapshot {
-  const previousSample = validTime(binding.lastObservedSampleAt)
-    ? binding.lastObservedSampleAt
-    : null;
-  const previousQuery = validTime(binding.lastSuccessfulQueryAt)
-    ? binding.lastSuccessfulQueryAt
-    : null;
+  const prevSample = validTime(binding.lastObservedSampleAt) ? binding.lastObservedSampleAt : null;
+  const prevQuery = validTime(binding.lastSuccessfulQueryAt) ? binding.lastSuccessfulQueryAt : null;
 
   if (
     !validTime(now) ||
@@ -196,18 +195,12 @@ export function observeHealthyQuery(
     (sampleAt !== null &&
       (!validTime(sampleAt) || +sampleAt > +queriedAt + 30_000 || +sampleAt > +now + 30_000))
   ) {
-    return {
-      health: 'Unknown',
-      lastObservedSampleAt: previousSample,
-      lastSuccessfulQueryAt: previousQuery,
-    };
+    return { health: 'Unknown', lastObservedSampleAt: prevSample, lastSuccessfulQueryAt: prevQuery };
   }
 
   const sample =
-    sampleAt === null
-      ? previousSample
-      : new Date(Math.max(+sampleAt, +(previousSample ?? 0)));
-  const query = new Date(Math.max(+queriedAt, +(previousQuery ?? 0)));
+    sampleAt === null ? prevSample : new Date(Math.max(+sampleAt, +(prevSample ?? 0)));
+  const query = new Date(Math.max(+queriedAt, +(prevQuery ?? 0)));
   return {
     health: classifyHealth({
       now,
@@ -263,26 +256,24 @@ function isCurrentObservation(
   o: CommandObservation,
 ): boolean {
   const c = a.command;
-  const stored = a.binding;
+  const s = a.binding;
   return (
-    !!c &&
-    c.kind === 'Configure' &&
-    !!stored &&
-    stored.state === 'Active' &&
+    c?.kind === 'Configure' &&
+    s?.state === 'Active' &&
     a.currentGeneration === a.generation &&
-    ['Verifying', 'Success'].includes(a.state) &&
-    stored.serverId === a.serverId &&
-    stored.enrollmentId === a.enrollmentId &&
-    stored.generation === a.generation &&
-    stored.nodeId === b.nodeId &&
-    stored.activationId === b.activationId &&
-    stored.platform === a.platform &&
-    stored.presetHash === a.presetHash &&
+    (a.state === 'Verifying' || a.state === 'Success') &&
+    s.serverId === a.serverId &&
+    s.enrollmentId === a.enrollmentId &&
+    s.generation === a.generation &&
+    s.nodeId === b.nodeId &&
+    s.activationId === b.activationId &&
+    s.platform === a.platform &&
+    s.presetHash === a.presetHash &&
     b.serverId === a.serverId &&
     b.enrollmentId === a.enrollmentId &&
     b.generation === a.generation &&
-    b.accountId === stored.accountId &&
-    b.region === stored.region &&
+    b.accountId === s.accountId &&
+    b.region === s.region &&
     b.platform === a.platform &&
     b.presetHash === a.presetHash &&
     c.identity.serverId === a.serverId &&
@@ -303,8 +294,7 @@ function isCurrentObservation(
 }
 
 export function verifyRequiredMetrics(input: VerificationInput): VerificationResult {
-  const { contract, binding: b, attempt: a, observation: o, queryResult: result, queriedAt, now } =
-    input;
+  const { contract, binding: b, attempt: a, observation: o, queryResult, queriedAt, now } = input;
   try {
     if (
       !validTime(now) ||
@@ -317,17 +307,18 @@ export function verifyRequiredMetrics(input: VerificationInput): VerificationRes
     }
     assertBinding(contract, b);
     const queries = buildQueries(contract, b, o.resources!);
-    if (result.kind !== 'Complete') {
+    if (queryResult.kind !== 'Complete') {
       return {
         kind: 'Unavailable',
-        reason: result.code === 'permission_denied' ? 'permission_denied' : 'metrics_unavailable',
+        reason:
+          queryResult.code === 'permission_denied' ? 'permission_denied' : 'metrics_unavailable',
       };
     }
-    exact(result, ['kind', 'series']);
+    exact(queryResult, ['kind', 'series']);
     if (
-      !Array.isArray(result.series) ||
-      result.series.length !== queries.length ||
-      new Set(result.series.map((s) => s.id)).size !== queries.length
+      !Array.isArray(queryResult.series) ||
+      queryResult.series.length !== queries.length ||
+      new Set(queryResult.series.map((s) => s.id)).size !== queries.length
     ) {
       return { kind: 'Invalid', reason: 'contract_unqualified' };
     }
@@ -342,15 +333,20 @@ export function verifyRequiredMetrics(input: VerificationInput): VerificationRes
       network: [],
     };
     const latest: number[] = [];
+    const finishedMs = Date.parse(o.finishedAt!);
     let sufficient = true;
     let count = 0;
 
     for (const query of queries) {
-      const series = result.series.find((s) => s.id === query.id);
+      const series = queryResult.series.find((s) => s.id === query.id);
       const spec = preset.metrics.find((m) => m.key === query.key)!;
       if (!series) throw new Error();
       exact(series, ['id', 'dimensions', 'points']);
-      if (!sameDimensions(series.dimensions, query.dimensions) || !Array.isArray(series.points) || series.points.length > 1000) {
+      if (
+        !sameDimensions(series.dimensions, query.dimensions) ||
+        !Array.isArray(series.points) ||
+        series.points.length > 1000
+      ) {
         throw new Error();
       }
       const fresh: number[] = [];
@@ -365,16 +361,14 @@ export function verifyRequiredMetrics(input: VerificationInput): VerificationRes
         const ts = Date.parse(point.timestamp);
         if (seen.has(ts)) throw new Error();
         seen.add(ts);
-        if (ts < Date.parse(o.finishedAt!) || ts > +queriedAt + 30_000 || ts > +now + 30_000) {
-          continue;
-        }
+        if (ts < finishedMs || ts > +queriedAt + 30_000 || ts > +now + 30_000) continue;
         observed.push(ts);
         if (ts >= +queriedAt - 300_000 && ts >= +now - 300_000) fresh.push(ts);
       }
       if (observed.length) latest.push(Math.max(...observed));
       if (
         !fresh.length ||
-        (['cpu', 'memory'].includes(spec.group) &&
+        ((spec.group === 'cpu' || spec.group === 'memory') &&
           (fresh.length < 2 || Math.max(...fresh) - Math.min(...fresh) < 60_000))
       ) {
         sufficient = false;
@@ -384,8 +378,7 @@ export function verifyRequiredMetrics(input: VerificationInput): VerificationRes
 
     const observation: HealthyQueryEvidence = {
       queriedAt: new Date(queriedAt),
-      lastObservedSampleAt:
-        latest.length === queries.length ? new Date(Math.min(...latest)) : null,
+      lastObservedSampleAt: latest.length === queries.length ? new Date(Math.min(...latest)) : null,
     };
     if (!sufficient || !METRIC_GROUPS.every((g) => byGroup[g].length)) {
       return { kind: 'Pending', observation };
@@ -396,9 +389,11 @@ export function verifyRequiredMetrics(input: VerificationInput): VerificationRes
         const least = byGroup[group].reduce((x, y) =>
           Math.max(...x) <= Math.max(...y) ? x : y,
         );
-        const last = Math.max(...least);
-        const first = Math.min(...least);
-        return [group, (group === 'cpu' || group === 'memory' ? [first, last] : [last]).map((t) => new Date(t))];
+        const times =
+          group === 'cpu' || group === 'memory'
+            ? [Math.min(...least), Math.max(...least)]
+            : [Math.max(...least)];
+        return [group, times.map((t) => new Date(t))];
       }),
     ) as VerifiedMetricEvidence['groups'];
 
@@ -437,7 +432,7 @@ export class MetricVerifier implements MetricVerifierPort {
       if (!stored?.activationId || !isoTime(o.finishedAt) || !o.resources) {
         return { kind: 'Unavailable', code: 'contract_unqualified' };
       }
-      const b: BindingIdentity = {
+      const binding: BindingIdentity = {
         serverId: a.serverId,
         enrollmentId: a.enrollmentId,
         generation: a.generation,
@@ -449,11 +444,11 @@ export class MetricVerifier implements MetricVerifierPort {
         presetHash: a.presetHash,
         configStartedAt: new Date(o.finishedAt),
       };
-      if (!isCurrentObservation(a, b, o)) {
+      if (!isCurrentObservation(a, binding, o)) {
         return { kind: 'Unavailable', code: 'contract_unqualified' };
       }
 
-      const queries = buildQueries(this.contract, b, o.resources);
+      const queries = buildQueries(this.contract, binding, o.resources);
       const window = {
         start: new Date(Math.max(Date.parse(o.finishedAt), +queriedAt - 300_000)),
         end: new Date(+queriedAt + 30_000),
@@ -472,7 +467,7 @@ export class MetricVerifier implements MetricVerifierPort {
 
       const checked = verifyRequiredMetrics({
         contract: this.contract,
-        binding: b,
+        binding,
         attempt: a,
         observation: o,
         queryResult: result,

@@ -36,6 +36,8 @@ import {
   UpdateAiopsSettingsDto,
 } from '../dto/aiops-incidents.dto.js';
 import { AiopsIncidentsService } from '../services/aiops-incidents.service.js';
+import { AiopsProxyService } from '../services/aiops-proxy.service.js';
+import { AiopsSettingsService } from '../services/aiops-settings.service.js';
 
 type AuditRequest = { managementRequestId: string };
 
@@ -46,14 +48,18 @@ type AuditRequest = { managementRequestId: string };
 @ApiResponse({ status: 503, description: 'Dependency/audit unavailable' })
 @Controller('api/v1/aiops')
 export class AiopsIncidentsController {
-  constructor(private readonly service: AiopsIncidentsService) {}
+  constructor(
+    private readonly incidents: AiopsIncidentsService,
+    private readonly proxy: AiopsProxyService,
+    private readonly settings: AiopsSettingsService,
+  ) {}
 
   @Get('incidents')
   @UserOrAiopsRoles('Viewer', 'Operator', 'Admin')
   @ApiOkResponse({ description: 'List AIOps incident history and approval status.' })
   @ApiOperation({ summary: 'List AIOps incidents' })
   list(@Query() query: Record<string, unknown>) {
-    return this.service.list(query);
+    return this.incidents.list(query);
   }
 
   @Post('incidents')
@@ -61,7 +67,7 @@ export class AiopsIncidentsController {
   @ApiCreatedResponse({ type: AiopsIncidentDto })
   @ApiOperation({ summary: 'Record an AIOps incident analyzed by SaSa AI' })
   record(@Body() input: RecordAiopsIncidentDto) {
-    return this.service.recordFromAiops(input);
+    return this.incidents.recordFromAiops(input);
   }
 
   @Post('incidents/resolve')
@@ -70,7 +76,7 @@ export class AiopsIncidentsController {
   @ApiOkResponse({ description: 'Marks matching active firing incidents as resolved.' })
   @ApiOperation({ summary: 'Mark active AIOps incidents resolved by fingerprint' })
   resolve(@Body() input: ResolveAiopsIncidentDto) {
-    return this.service.resolveByFingerprint(input);
+    return this.incidents.resolveByFingerprint(input);
   }
 
   @Patch('incidents/by-approval/:approvalId/decision')
@@ -82,7 +88,7 @@ export class AiopsIncidentsController {
     @Param('approvalId') approvalId: string,
     @Body() input: RecordApprovalDecisionDto,
   ) {
-    return this.service.decideByApprovalId(approvalId, input);
+    return this.incidents.decideByApprovalId(approvalId, input);
   }
 
   @Get('incidents/:id')
@@ -90,7 +96,7 @@ export class AiopsIncidentsController {
   @ApiOkResponse({ type: AiopsIncidentDto })
   @ApiOperation({ summary: 'Get AIOps incident detail' })
   get(@Param('id') id: string) {
-    return this.service.get(id);
+    return this.incidents.get(id);
   }
 
   @Post('incidents/:id/decision')
@@ -104,7 +110,7 @@ export class AiopsIncidentsController {
     @CurrentUser() actor: UserPrincipal,
     @Req() req: AuditRequest,
   ) {
-    return this.service.decideById(id, input, actor, req.managementRequestId);
+    return this.incidents.decideById(id, input, actor, req.managementRequestId);
   }
 
   @Post('chat')
@@ -113,7 +119,7 @@ export class AiopsIncidentsController {
   @ApiOkResponse({ description: 'Ask SaSa AI Assistant via AIOps server proxy.' })
   @ApiOperation({ summary: 'Chat with SaSa AI Assistant' })
   chat(@Body() input: AiopsChatRequestDto) {
-    return this.service.chat(input);
+    return this.proxy.chat(input);
   }
 
   @Post('predictive/scan')
@@ -122,7 +128,7 @@ export class AiopsIncidentsController {
   @ApiOkResponse({ description: 'Run predictive exhaustion and anomaly scan via AIOps server.' })
   @ApiOperation({ summary: 'Run fleet predictive scan' })
   predictiveScan(@Body() input: AiopsPredictiveScanRequestDto) {
-    return this.service.predictiveScan(input);
+    return this.proxy.predictiveScan(input);
   }
 
   @Get('runbooks')
@@ -130,7 +136,7 @@ export class AiopsIncidentsController {
   @ApiOkResponse({ description: 'List SaSa AI runbook catalog via AIOps server.' })
   @ApiOperation({ summary: 'List AIOps runbook catalog' })
   runbooks() {
-    return this.service.listRunbooks();
+    return this.proxy.listRunbooks();
   }
 
   @Get('settings')
@@ -138,7 +144,7 @@ export class AiopsIncidentsController {
   @ApiOkResponse({ description: 'Read AIOps & Telegram runtime settings backed by AWS SSM.' })
   @ApiOperation({ summary: 'Get AIOps runtime settings (Admin only)' })
   getSettings() {
-    return this.service.getSettings();
+    return this.settings.getSettings();
   }
 
   @Put('settings')
@@ -151,7 +157,7 @@ export class AiopsIncidentsController {
     @CurrentUser() actor: UserPrincipal,
     @Req() req: AuditRequest,
   ) {
-    return this.service.updateSettings(input, actor, req.managementRequestId);
+    return this.settings.updateSettings(input, actor, req.managementRequestId);
   }
 
   @Post('settings/telegram/test')
@@ -160,6 +166,6 @@ export class AiopsIncidentsController {
   @ApiOkResponse({ description: 'Send a live connectivity test message to configured Telegram chat.' })
   @ApiOperation({ summary: 'Test Telegram Bot notification delivery (Admin only)' })
   testTelegram(@Body() input: TestAiopsTelegramDto) {
-    return this.service.testTelegram(input);
+    return this.settings.testTelegram(input);
   }
 }
