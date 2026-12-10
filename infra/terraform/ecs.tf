@@ -45,6 +45,8 @@ locals {
       }, local.aiops_enabled ? {
       MANAGEMENT_INTERNAL_AIOPS_TOKEN_FILE = "/run/secrets/aiops-internal-token"
       AIOPS_API_BASE_URL                   = "http://${aws_instance.central.private_ip}:8001"
+      AIOPS_TELEGRAM_CHAT_ID_PARAM         = local.aiops_telegram_chat_id_param_name
+      AIOPS_RUNTIME_SETTINGS_PARAM         = local.aiops_runtime_settings_param_name
     } : {})
     grafana = {
       AWS_REGION                                = var.aws_region
@@ -95,6 +97,9 @@ locals {
       DEEPSEEK_REASONING_MODEL       = var.aiops.deepseek_reasoning_model
       GEMINI_MODEL                   = var.aiops.gemini_model
       JEV_MODE                       = var.aiops.jev_mode
+      AIOPS_BOT_LANGUAGE             = "vi"
+      AIOPS_TELEGRAM_CHAT_ID_PARAM   = local.aiops_telegram_chat_id_param_name
+      AIOPS_RUNTIME_SETTINGS_PARAM   = local.aiops_runtime_settings_param_name
       AWS_REGION                     = var.aws_region
       AMP_ENDPOINT                   = local.amp_endpoint
       MANAGEMENT_API_BASE_URL        = "http://${aws_instance.central.private_ip}:3001"

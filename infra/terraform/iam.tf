@@ -156,7 +156,7 @@ resource "aws_iam_role_policy" "central_runtime" {
   role = aws_iam_role.ecs_task["management"].id
   policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [
+    Statement = concat([
       {
         Sid      = "TaggedSingleDeploymentActivation"
         Effect   = "Allow"
@@ -280,7 +280,19 @@ resource "aws_iam_role_policy" "central_runtime" {
         Resource  = local.amp_workspace_arn
         Condition = local.regional_condition
       },
-    ]
+      ], local.aiops_enabled ? [{
+        Sid    = "AiopsRuntimeSettingsSsm"
+        Effect = "Allow"
+        Action = [
+          "ssm:GetParameter",
+          "ssm:PutParameter",
+        ]
+        Resource = [
+          var.aiops.telegram_chat_id_param_arn,
+          local.aiops_runtime_settings_param_arn,
+        ]
+        Condition = local.regional_condition
+    }] : [])
   })
 }
 

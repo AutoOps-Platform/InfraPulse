@@ -1,6 +1,9 @@
 locals {
-  aiops_enabled = var.aiops.enabled
-  ecs_roles     = toset(concat(["management", "grafana"], local.aiops_enabled ? ["aiops"] : []))
+  aiops_enabled                     = var.aiops.enabled
+  aiops_runtime_settings_param_name = "/infrapulse/${var.deployment_id}/aiops/runtime-settings"
+  aiops_runtime_settings_param_arn  = "arn:aws:ssm:${var.aws_region}:${var.aws_account_id}:parameter${local.aiops_runtime_settings_param_name}"
+  aiops_telegram_chat_id_param_name = local.aiops_enabled ? replace(var.aiops.telegram_chat_id_param_arn, "/^arn:aws:ssm:[^:]+:[^:]+:parameter/", "") : ""
+  ecs_roles                         = toset(concat(["management", "grafana"], local.aiops_enabled ? ["aiops"] : []))
   ecs_task_trust = jsonencode({
     Version = "2012-10-17"
     Statement = [{
@@ -109,5 +112,25 @@ resource "aws_iam_role_policy" "ecs_execution" {
       Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
       Resource = "${aws_cloudwatch_log_group.ecs[each.key].arn}:log-stream:*"
     }])
+  })
+}
+
+resource "aws_iam_role_policy" "aiops_runtime_settings" {
+  count = local.aiops_enabled ? 1 : 0
+
+  name = "${local.name_prefix}-aiops-runtime-settings"
+  role = aws_iam_role.ecs_task["aiops"].id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Sid    = "AiopsReadRuntimeSettingsSsm"
+      Effect = "Allow"
+      Action = ["ssm:GetParameter"]
+      Resource = [
+        var.aiops.telegram_chat_id_param_arn,
+        local.aiops_runtime_settings_param_arn,
+      ]
+      Condition = local.regional_condition
+    }]
   })
 }

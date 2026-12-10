@@ -4,6 +4,8 @@ variable "github_actions_oidc" {
     enabled              = bool
     create_oidc_provider = optional(bool, false)
     repository           = optional(string, "AutoOps-Platform/InfraPulse")
+    repository_owner_id  = optional(string, null)
+    repository_id        = optional(string, null)
     allowed_branches     = optional(list(string), ["main"])
     allow_pull_requests  = optional(bool, false)
   })
@@ -15,13 +17,22 @@ variable "github_actions_oidc" {
   validation {
     condition = !var.github_actions_oidc.enabled || (
       can(regex("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", var.github_actions_oidc.repository)) &&
+      (
+        (var.github_actions_oidc.repository_owner_id == null && var.github_actions_oidc.repository_id == null) ||
+        (
+          var.github_actions_oidc.repository_owner_id != null &&
+          var.github_actions_oidc.repository_id != null &&
+          can(regex("^[0-9]+$", var.github_actions_oidc.repository_owner_id)) &&
+          can(regex("^[0-9]+$", var.github_actions_oidc.repository_id))
+        )
+      ) &&
       length(var.github_actions_oidc.allowed_branches) > 0 &&
       alltrue([
         for branch in var.github_actions_oidc.allowed_branches :
         can(regex("^[A-Za-z0-9._/-]+$", branch)) && !can(regex("\\*", branch))
       ])
     )
-    error_message = "When github_actions_oidc.enabled is true, supply repository as 'owner/repo' and at least one explicit branch name without wildcards."
+    error_message = "When github_actions_oidc.enabled is true, supply repository as 'owner/repo', optional numeric repository_owner_id + repository_id together, and at least one explicit branch name without wildcards."
   }
 }
 
@@ -29,15 +40,28 @@ locals {
   github_oidc_enabled = var.github_actions_oidc.enabled
   github_oidc_url     = "https://token.actions.githubusercontent.com"
 
-  github_oidc_subjects = local.github_oidc_enabled ? concat(
-    [
-      for branch in var.github_actions_oidc.allowed_branches :
-      "repo:${var.github_actions_oidc.repository}:ref:refs/heads/${branch}"
-    ],
-    var.github_actions_oidc.allow_pull_requests ? [
-      "repo:${var.github_actions_oidc.repository}:pull_request"
-    ] : []
-  ) : []
+  github_oidc_repo_parts = split("/", var.github_actions_oidc.repository)
+  github_oidc_repo_id_ref = (
+    var.github_actions_oidc.repository_owner_id != null && var.github_actions_oidc.repository_id != null
+    ? "${local.github_oidc_repo_parts[0]}@${var.github_actions_oidc.repository_owner_id}/${local.github_oidc_repo_parts[1]}@${var.github_actions_oidc.repository_id}"
+    : null
+  )
+  github_oidc_repo_refs = compact([
+    var.github_actions_oidc.repository,
+    local.github_oidc_repo_id_ref,
+  ])
+
+  github_oidc_subjects = local.github_oidc_enabled ? distinct(flatten([
+    for repo_ref in local.github_oidc_repo_refs : concat(
+      [
+        for branch in var.github_actions_oidc.allowed_branches :
+        "repo:${repo_ref}:ref:refs/heads/${branch}"
+      ],
+      var.github_actions_oidc.allow_pull_requests ? [
+        "repo:${repo_ref}:pull_request"
+      ] : []
+    )
+  ])) : []
 
   github_oidc_provider_arn = local.github_oidc_enabled ? (
     var.github_actions_oidc.create_oidc_provider
