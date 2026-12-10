@@ -231,3 +231,66 @@ async def test_ssm_runtime_overrides_loader_parses_both_parameters() -> None:
     assert overrides["dedupCooldownSeconds"] == 180
     assert overrides["telegram_admin_chat_id"] == "999888777"
     await mock_http.aclose()
+
+
+def test_telegram_card_compacts_verbose_resolution_and_deduplicates_target() -> None:
+    agent = SaSaAgent(_make_settings(AIOPS_BOT_LANGUAGE="vi"))
+    alert = AlertItem(
+        status=AlertStatus.FIRING,
+        labels={
+            "alertname": "SSLProbeOrReadError",
+            "domain": "ssl",
+            "server_id": "external-ssl-target",
+            "severity": "medium",
+        },
+    )
+    policy = PolicyDecision(
+        severity=SeverityTier.MEDIUM,
+        strategy=ExecutionStrategy.REQUEST_HITL_APPROVAL,
+        requires_human_approval=True,
+        allow_automated_execution=False,
+        run_readonly_rca=True,
+        policy_reason="medium requires approval",
+        jev_decision=JevDecisionResponse(
+            severity=SeverityTier.MEDIUM,
+            confidence=0.62,
+            reasoning="ssl probe read errors",
+            candidate_action_id="reprobe-ssl-target",
+        ),
+    )
+    verbose_rca = RCAReport(
+        summary="Ghi nhận 12 lỗi x509_read_errors nhưng thiếu nhãn endpoint và AMP chưa có series.",
+        evidence=["x509_read_errors=12"],
+        possible_causes=["DNS timeout"],
+        recommended_action_id="reprobe-ssl-target",
+        risk_level=SeverityTier.MEDIUM,
+        confidence=0.62,
+        requires_approval=True,
+        understanding="Chưa định danh được external target cụ thể, cần đối chiếu inventory trước khi can thiệp.",
+        proposed_resolution=(
+            "1) Kiểm tra last_error của 2 external SSL targets trong inventory. "
+            "2) Chạy reprobe-ssl-target (timeout 3s) để xác nhận lỗi tạm thời hay lỗi DNS. "
+            "3) Bổ sung nhãn endpoint/target_name vào alert rule. "
+            "4) Không vượt rào SSRF với IP nội bộ. "
+            "5) Kiểm tra firewall TCP 443."
+        ),
+        expected_impact="Chỉ đọc (read-only), kiểm tra kết nối 3s, không gây gián đoạn dịch vụ.",
+        intended_tools=["query_domain_metrics", "get_ssl_target_context", "search_runbook"],
+    )
+
+    card = agent.telegram_service._format_telegram_card(
+        alert, policy, verbose_rca, "apr-60bd544d39"
+    )
+    assert "• SSL | external-ssl-target | SSLProbeOrReadError" in card
+    assert "external-ssl-target (external-ssl-target)" not in card
+    assert "🔍 Tóm tắt:" in card
+    assert "🧠 Nguyên nhân:" in card
+    assert "🛠️ Giải pháp:\n  1. " in card
+    assert "\n  2. " in card
+    assert "\n  3. " in card
+    assert "+2 bước nữa" in card
+    assert "⚡ Tác động:" in card
+    assert "🎯 Hành động: reprobe-ssl-target (62%)" in card
+    assert "🧰 Tools:" in card
+    assert len(card) < 1100
+

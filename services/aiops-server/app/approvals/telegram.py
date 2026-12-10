@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import re
 import time
 import uuid
 from collections.abc import Awaitable, Callable
@@ -331,6 +332,51 @@ class TelegramHITLService:
             ]
         ]
 
+    @staticmethod
+    def _compact_text(text: str, max_chars: int) -> str:
+        cleaned = re.sub(r"\s+", " ", (text or "").strip())
+        if len(cleaned) <= max_chars:
+            return cleaned
+        cutoff = cleaned[: max_chars - 1].rsplit(" ", 1)[0].rstrip(" ,;:-")
+        return f"{cutoff or cleaned[: max_chars - 1]}…"
+
+    @classmethod
+    def _format_resolution_steps(
+        cls,
+        text: str,
+        *,
+        is_vi: bool,
+        max_steps: int = 3,
+        max_step_chars: int = 130,
+    ) -> list[str]:
+        """Split numbered/bulleted resolution prose into at most 3 crisp mobile-friendly lines."""
+        raw = (text or "").strip()
+        if not raw:
+            return []
+
+        # Split inline numbered lists like "1) ... 2) ... 3) ..." or "1. ... 2. ..."
+        parts = re.split(r"(?:^|\s+)(?:\d+[\)\.]\s+|[-•]\s+)", raw)
+        steps = [re.sub(r"\s+", " ", p).strip() for p in parts if p and p.strip()]
+        if len(steps) <= 1:
+            # Fallback: split on newlines if multiline
+            nl_steps = [re.sub(r"^(?:\d+[\)\.]|[-•])\s*", "", line).strip() for line in raw.splitlines() if line.strip()]
+            steps = nl_steps if len(nl_steps) > 1 else [re.sub(r"\s+", " ", raw)]
+
+        if len(steps) == 1:
+            return [f"  1. {cls._compact_text(steps[0], max_step_chars * 2)}"]
+
+        formatted = [
+            f"  {idx}. {cls._compact_text(step, max_step_chars)}"
+            for idx, step in enumerate(steps[:max_steps], start=1)
+        ]
+        if len(steps) > max_steps:
+            formatted.append(
+                f"  … (+{len(steps) - max_steps} bước nữa — xem chi tiết trên Grafana UI)"
+                if is_vi
+                else f"  … (+{len(steps) - max_steps} more steps — see Grafana UI)"
+            )
+        return formatted
+
     def _format_telegram_card(
         self,
         alert: AlertItem,
@@ -340,8 +386,16 @@ class TelegramHITLService:
         *,
         correlation_group: dict[str, Any] | None = None,
     ) -> str:
-        """Format a structured operational message for Telegram administrator review."""
+        """Format a concise, mobile-scannable operational card for Telegram administrator review."""
         is_vi = self.bot_language == "vi"
+        target_label = (
+            alert.target_id
+            if not alert.server_id
+            or alert.target_id == alert.server_id
+            or alert.server_id in alert.target_id
+            else f"{alert.target_id} ({alert.server_id})"
+        )
+
         if is_vi:
             header = (
                 "🚨 [CRITICAL - CẢNH BÁO KHẨN | KHÔNG TỰ ĐỘNG CHẠY]"
@@ -352,33 +406,38 @@ class TelegramHITLService:
             )
             lines = [
                 header,
-                f"• Miền: {alert.domain.upper()} | Đối tượng: {alert.target_id}",
-                f"• Máy chủ: {alert.server_id}",
-                f"• Cảnh báo: {alert.alert_name} (Mức độ: {policy.severity.value.upper()})",
-                f"• Chiến lược: {policy.strategy.value}",
+                f"• {alert.domain.upper()} | {target_label} | {alert.alert_name}",
             ]
             if correlation_group:
                 suppressed = correlation_group.get("suppressed_count", 0)
                 causal_chain = correlation_group.get("causal_chain", "")
                 if causal_chain:
                     lines.append(
-                        f"• 🔗 Smart Correlation ({suppressed} suppressed) — Gom sự cố: {causal_chain}"
+                        f"• 🔗 Smart Correlation ({suppressed} suppressed): {self._compact_text(str(causal_chain), 140)}"
                     )
             if approval_id:
-                lines.append(f"• Mã duyệt HITL: {approval_id}")
+                lines.append(f"• Mã duyệt: {approval_id}")
             if rca:
-                lines.extend(
-                    [
-                        "",
-                        f"🔍 Tóm tắt: {rca.summary}",
-                        f"🧠 Phân tích: {rca.understanding or rca.summary}",
-                        f"🛠️ Giải pháp đề xuất: {rca.proposed_resolution}",
-                        f"⚡ Tác động dự kiến: {rca.expected_impact}",
-                        f"🧰 Công cụ đã dùng: {', '.join(rca.intended_tools)}",
-                        f"🎯 Hành động khuyến nghị: {rca.recommended_action_id or 'manual-review'} "
-                        f"(Độ tin cậy: {int(rca.confidence * 100)}%)",
-                    ]
+                summary_txt = self._compact_text(rca.summary, 220)
+                understanding_raw = (rca.understanding or "").strip()
+                understanding_txt = self._compact_text(understanding_raw, 220) if understanding_raw else ""
+                impact_txt = self._compact_text(rca.expected_impact, 160)
+                tools_txt = ", ".join(rca.intended_tools[:5]) if rca.intended_tools else "none"
+
+                lines.append("")
+                lines.append(f"🔍 Tóm tắt: {summary_txt}")
+                if understanding_txt and understanding_txt.lower() != summary_txt.lower():
+                    lines.append(f"🧠 Nguyên nhân: {understanding_txt}")
+                step_lines = self._format_resolution_steps(rca.proposed_resolution, is_vi=True)
+                if step_lines:
+                    lines.append("🛠️ Giải pháp:")
+                    lines.extend(step_lines)
+                if impact_txt:
+                    lines.append(f"⚡ Tác động: {impact_txt}")
+                lines.append(
+                    f"🎯 Hành động: {rca.recommended_action_id or 'manual-review'} ({int(rca.confidence * 100)}%)"
                 )
+                lines.append(f"🧰 Tools: {tools_txt}")
             return "\n".join(lines)
 
         header = (
@@ -390,31 +449,38 @@ class TelegramHITLService:
         )
         lines = [
             header,
-            f"• Domain: {alert.domain.upper()} | Target: {alert.target_id}",
-            f"• Server: {alert.server_id}",
-            f"• Alert: {alert.alert_name} (Severity: {policy.severity.value.upper()})",
-            f"• Strategy: {policy.strategy.value}",
+            f"• {alert.domain.upper()} | {target_label} | {alert.alert_name}",
         ]
         if correlation_group:
             suppressed = correlation_group.get("suppressed_count", 0)
             causal_chain = correlation_group.get("causal_chain", "")
             if causal_chain:
-                lines.append(f"• 🔗 Smart Correlation ({suppressed} suppressed): {causal_chain}")
+                lines.append(
+                    f"• 🔗 Smart Correlation ({suppressed} suppressed): {self._compact_text(str(causal_chain), 140)}"
+                )
         if approval_id:
             lines.append(f"• Approval ID: {approval_id}")
         if rca:
-            lines.extend(
-                [
-                    "",
-                    f"🔍 Summary: {rca.summary}",
-                    f"🧠 Understanding: {rca.understanding or rca.summary}",
-                    f"🛠️ Proposed Resolution: {rca.proposed_resolution}",
-                    f"⚡ Expected Impact: {rca.expected_impact}",
-                    f"🧰 Tools Used: {', '.join(rca.intended_tools)}",
-                    f"🎯 Recommended Action: {rca.recommended_action_id or 'manual-review'} "
-                    f"(Confidence: {int(rca.confidence * 100)}%)",
-                ]
+            summary_txt = self._compact_text(rca.summary, 220)
+            understanding_raw = (rca.understanding or "").strip()
+            understanding_txt = self._compact_text(understanding_raw, 220) if understanding_raw else ""
+            impact_txt = self._compact_text(rca.expected_impact, 160)
+            tools_txt = ", ".join(rca.intended_tools[:5]) if rca.intended_tools else "none"
+
+            lines.append("")
+            lines.append(f"🔍 Summary: {summary_txt}")
+            if understanding_txt and understanding_txt.lower() != summary_txt.lower():
+                lines.append(f"🧠 Understanding: {understanding_txt}")
+            step_lines = self._format_resolution_steps(rca.proposed_resolution, is_vi=False)
+            if step_lines:
+                lines.append("🛠️ Resolution:")
+                lines.extend(step_lines)
+            if impact_txt:
+                lines.append(f"⚡ Impact: {impact_txt}")
+            lines.append(
+                f"🎯 Action: {rca.recommended_action_id or 'manual-review'} ({int(rca.confidence * 100)}%)"
             )
+            lines.append(f"🧰 Tools: {tools_txt}")
         return "\n".join(lines)
 
     async def _send_to_admin_chats(
