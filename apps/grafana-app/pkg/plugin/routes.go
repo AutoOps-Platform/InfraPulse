@@ -49,6 +49,9 @@ var managementRoutes = []allowedRoute{
 	route("POST", `/api/v1/aiops/chat`),
 	route("POST", `/api/v1/aiops/predictive/scan`),
 	route("GET", `/api/v1/aiops/runbooks`),
+	route("GET", `/api/v1/aiops/settings`),
+	route("PUT", `/api/v1/aiops/settings`),
+	route("POST", `/api/v1/aiops/settings/telegram/test`),
 }
 
 func managementTarget(method, rawURL, resourcePath string) (string, error) {

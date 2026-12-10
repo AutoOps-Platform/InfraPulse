@@ -8,6 +8,7 @@ import { VmOnboarding } from './Install';
 import { useCursor, useResource } from '../hooks/useApi';
 import { Choice, LoadState, osOptions, Pager, Table, time, useAdmin } from '../components/Common';
 import { ServerForm } from '../components/ServerForm';
+import { AiopsSettingsModal } from '../components/AiopsSettingsModal';
 import { Confirm } from '../components/Confirm';
 import { OnboardingStatus } from '../components/OnboardingStatus';
 import { getStyles } from '../styles';
@@ -77,6 +78,7 @@ export default function Servers() {
   const [environment, setEnvironment] = useState('');
   const [archive, setArchive] = useState('false');
   const [create, setCreate] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<Server>();
   const admin = useAdmin();
   const s = useStyles2(getStyles);
@@ -97,9 +99,20 @@ export default function Servers() {
     );
   }
   return <>
-    <h1>VMs</h1>
-    <p>Manage VM inventory and onboarding. Open a VM to view its current setup progress.</p>
-    {fleet && <LinkButton variant="secondary" href={fleet}>Fleet dashboard</LinkButton>}
+    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
+      <div>
+        <h1>VMs</h1>
+        <p>Manage VM inventory and onboarding. Open a VM to view its current setup progress.</p>
+      </div>
+      <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+        {fleet && <LinkButton variant="secondary" href={fleet}>Fleet dashboard</LinkButton>}
+        {admin && (
+          <Button variant="secondary" icon="cog" onClick={() => setSettingsOpen(true)}>
+            Settings
+          </Button>
+        )}
+      </div>
+    </div>
     {params.has('server') && <Alert severity="error" title="Invalid VM selection">Choose a VM from inventory.</Alert>}
     <div className={s.row}>
       <Field label="Name prefix"><Input aria-label="Name prefix" value={name} maxLength={128} onChange={(e) => setName(e.currentTarget.value)} /></Field>
@@ -126,6 +139,7 @@ export default function Servers() {
     </LoadState>
     <Pager {...list} nextCursor={list.data?.next_cursor} />
     {create && admin && <ServerForm onClose={() => setCreate(false)} onSaved={(server) => { list.retry(); select(server); }} />}
+    {settingsOpen && admin && <AiopsSettingsModal onClose={() => setSettingsOpen(false)} />}
     {deleteTarget && admin && <Confirm
       title={`Delete VM "${deleteTarget.name}" permanently?`}
       warning="This permanently deletes the VM from InfraPulse inventory and onboarding history, frees its capacity slot, and attempts to deregister its AWS SSM managed node if still present. Historical audit logs remain. This action cannot be undone."

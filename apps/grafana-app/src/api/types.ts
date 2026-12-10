@@ -215,6 +215,55 @@ export interface RunbookCatalogResponse {
   total: number;
   runbooks: RunbookCatalogItem[];
 }
+export type AiopsBotLanguage = 'vi' | 'en';
+export type AiopsProvider = 'deepseek' | 'gemini';
+export interface AiopsRuntimeSettings {
+  telegramAdminChatId: string;
+  botLanguage: AiopsBotLanguage;
+  telegramNotificationsEnabled: boolean;
+  telegramApprovalTtlSeconds: number;
+  defaultProvider: AiopsProvider;
+  enableProviderFallback: boolean;
+  deepseekModel: string;
+  deepseekReasoningModel: string;
+  geminiModel: string;
+  dedupCooldownSeconds: number;
+  cacheTtlSeconds: number;
+  ssmBacked: boolean;
+  ssmPersisted?: boolean;
+  hotReloaded?: boolean;
+  updatedParameters?: string[];
+  ssmParameters: {
+    telegramChatIdParam: string;
+    runtimeSettingsParam: string;
+  };
+  botTokenConfigured: boolean;
+  deepseekKeyConfigured: boolean;
+  geminiKeyConfigured: boolean;
+  telegramPollingActive: boolean;
+}
+export interface UpdateAiopsSettingsInput {
+  telegramAdminChatId?: string;
+  botLanguage?: AiopsBotLanguage;
+  telegramNotificationsEnabled?: boolean;
+  telegramApprovalTtlSeconds?: number;
+  defaultProvider?: AiopsProvider;
+  enableProviderFallback?: boolean;
+  deepseekModel?: string;
+  deepseekReasoningModel?: string;
+  geminiModel?: string;
+  dedupCooldownSeconds?: number;
+  cacheTtlSeconds?: number;
+}
+export interface TelegramTestResponse {
+  ok: boolean;
+  sent_live: boolean;
+  bot_configured: boolean;
+  chat_ids: string[];
+  language: AiopsBotLanguage;
+  telegram_message_id?: number | null;
+  detail: string;
+}
 export type Filters = Record<string, string | number | undefined>;
 
 // Closed B1 public contract, mirrored from onboarding.types.ts (not provider errors).

@@ -116,6 +116,15 @@ func TestManagementRouteAllowlistAndQueryBinding(t *testing.T) {
 	if got, err := managementTarget("GET", "api/v1/aiops/runbooks", "api/v1/aiops/runbooks"); err != nil || got != "/api/v1/aiops/runbooks" {
 		t.Error("aiops runbooks route was rejected")
 	}
+	if got, err := managementTarget("GET", "api/v1/aiops/settings", "api/v1/aiops/settings"); err != nil || got != "/api/v1/aiops/settings" {
+		t.Error("aiops settings get route was rejected")
+	}
+	if got, err := managementTarget("PUT", "api/v1/aiops/settings", "api/v1/aiops/settings"); err != nil || got != "/api/v1/aiops/settings" {
+		t.Error("aiops settings update route was rejected")
+	}
+	if got, err := managementTarget("POST", "api/v1/aiops/settings/telegram/test", "api/v1/aiops/settings/telegram/test"); err != nil || got != "/api/v1/aiops/settings/telegram/test" {
+		t.Error("aiops settings telegram test route was rejected")
+	}
 	cases := [][3]string{
 		{"GET", "https://attacker.invalid/api/v1/me", "api/v1/me"},
 		{"GET", "//attacker.invalid/api/v1/me", "api/v1/me"},

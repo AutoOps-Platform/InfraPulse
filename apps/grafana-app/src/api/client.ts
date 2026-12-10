@@ -19,6 +19,9 @@ import type {
   PredictiveScanRequest,
   PredictiveScanResponse,
   RunbookCatalogResponse,
+  AiopsRuntimeSettings,
+  UpdateAiopsSettingsInput,
+  TelegramTestResponse,
 } from './types';
 import {
   parseOnboardingProgress,
@@ -199,4 +202,10 @@ export const api = {
     request<PredictiveScanResponse>('api/v1/aiops/predictive/scan', 'POST', input, signal),
   aiopsRunbooks: (signal?: AbortSignal) =>
     request<RunbookCatalogResponse>('api/v1/aiops/runbooks', 'GET', undefined, signal),
+  aiopsSettings: (signal?: AbortSignal) =>
+    request<AiopsRuntimeSettings>('api/v1/aiops/settings', 'GET', undefined, signal),
+  updateAiopsSettings: (input: UpdateAiopsSettingsInput) =>
+    request<AiopsRuntimeSettings>('api/v1/aiops/settings', 'PUT', input),
+  testAiopsTelegram: (message?: string) =>
+    request<TelegramTestResponse>('api/v1/aiops/settings/telegram/test', 'POST', message ? { message } : {}),
 };
