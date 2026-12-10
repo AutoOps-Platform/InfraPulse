@@ -91,7 +91,7 @@ resource "aws_iam_role" "github_actions_ecr" {
   count = local.github_oidc_enabled ? 1 : 0
 
   name                 = "${local.name_prefix}-github-actions-ecr"
-  description          = "GitHub Actions OIDC role limited to pushing and pruning InfraPulse ECR Public application images."
+  description          = "GitHub Actions OIDC role scoped to push/prune InfraPulse ECR Public images and roll out owned ECS services."
   max_session_duration = 3600
 
   assume_role_policy = jsonencode({
@@ -145,6 +145,71 @@ resource "aws_iam_role_policy" "github_actions_ecr_public" {
         Resource = sort([
           for repo in aws_ecrpublic_repository.application : repo.arn
         ])
+      },
+    ]
+  })
+}
+
+resource "aws_iam_role_policy" "github_actions_ecs_deploy" {
+  count = local.github_oidc_enabled ? 1 : 0
+
+  name = "${local.name_prefix}-github-actions-ecs-deploy"
+  role = aws_iam_role.github_actions_ecr[0].id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid    = "EcsDescribeOwnedCluster"
+        Effect = "Allow"
+        Action = [
+          "ecs:DescribeClusters",
+        ]
+        Resource = "arn:aws:ecs:${var.aws_region}:${var.aws_account_id}:cluster/${local.name_prefix}-central"
+      },
+      {
+        Sid    = "EcsDescribeAndUpdateOwnedServices"
+        Effect = "Allow"
+        Action = [
+          "ecs:DescribeServices",
+          "ecs:UpdateService",
+        ]
+        Resource = sort([
+          for role in local.ecs_roles :
+          "arn:aws:ecs:${var.aws_region}:${var.aws_account_id}:service/${local.name_prefix}-central/${role}"
+        ])
+      },
+      {
+        Sid    = "EcsTaskDefinitionRolloutInRegion"
+        Effect = "Allow"
+        Action = [
+          "ecs:DescribeTaskDefinition",
+          "ecs:RegisterTaskDefinition",
+        ]
+        Resource = "*"
+        Condition = {
+          StringEquals = {
+            "aws:RequestedRegion" = var.aws_region
+          }
+        }
+      },
+      {
+        Sid    = "EcsPassOwnedTaskAndExecutionRoles"
+        Effect = "Allow"
+        Action = [
+          "iam:PassRole",
+        ]
+        Resource = sort(flatten([
+          for role in local.ecs_roles : [
+            "arn:aws:iam::${var.aws_account_id}:role/${local.name_prefix}-${role}-exec",
+            "arn:aws:iam::${var.aws_account_id}:role/${local.name_prefix}-${role}-task",
+          ]
+        ]))
+        Condition = {
+          StringEquals = {
+            "iam:PassedToService" = "ecs-tasks.amazonaws.com"
+          }
+        }
       },
     ]
   })

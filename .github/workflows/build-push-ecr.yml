@@ -1,4 +1,4 @@
-name: Build and Push ECR Public Images
+name: Build, Push ECR Public & Deploy ECS
 
 on:
   push:
@@ -10,19 +10,23 @@ on:
   workflow_dispatch:
     inputs:
       service:
-        description: "Service to build and push"
+        description: "Service to build, push, and deploy"
         type: choice
-        default: all
+        default: auto
         options:
-          - all
           - auto
+          - all
           - management
           - grafana
           - aiops
+      deploy_ecs:
+        description: "Automatically roll out updated image digest to active ECS service"
+        type: boolean
+        default: true
       keep_images:
         description: "Number of newest images to keep per ECR Public repository (1-50)"
         type: string
-        default: "1"
+        default: "3"
 
 permissions:
   actions: read
@@ -36,6 +40,8 @@ concurrency:
 env:
   ECR_PUBLIC_REGISTRY: ${{ vars.ECR_PUBLIC_REGISTRY || 'public.ecr.aws/h5u5b6t3' }}
   ECR_REPO_PREFIX: ${{ vars.ECR_REPO_PREFIX || 'infrapulse-lab-20261118' }}
+  ECS_CLUSTER: ${{ vars.ECS_CLUSTER || 'infrapulse-lab-20261118-central' }}
+  ECS_REGION: ${{ vars.ECS_REGION || 'ap-southeast-1' }}
 
 jobs:
   check:
@@ -62,15 +68,28 @@ jobs:
         run: |
           set -euo pipefail
 
+          # Paths strictly mirror each Dockerfile's real COPY inputs (excluding unit tests & unrelated scripts).
           SERVICES_JSON='[
             {
               "name": "management",
               "dockerfile": "deploy/docker/aws-management.Dockerfile",
               "tfvars_key": "management_image_digest",
               "paths": [
-                "services/management-backend/",
+                "services/management-backend/src/",
+                "services/management-backend/prisma/",
+                "services/management-backend/scripts/",
+                "services/management-backend/package.json",
+                "services/management-backend/pnpm-lock.yaml",
+                "services/management-backend/pnpm-workspace.yaml",
+                "services/management-backend/tsconfig.json",
+                "services/management-backend/tsconfig.build.json",
+                "services/management-backend/nest-cli.json",
+                "services/management-backend/prisma.config.ts",
                 "agents/ssm/",
-                "deploy/scripts/",
+                "deploy/scripts/agent-release.mjs",
+                "deploy/scripts/agent-release.d.mts",
+                "deploy/scripts/build-ssm-documents.mjs",
+                "deploy/scripts/build-inputs.mjs",
                 "deploy/agent-release.json",
                 "deploy/docker/aws-management.Dockerfile"
               ]
@@ -80,7 +99,20 @@ jobs:
               "dockerfile": "deploy/docker/aws-grafana.Dockerfile",
               "tfvars_key": "grafana_image_digest",
               "paths": [
-                "apps/grafana-app/",
+                "apps/grafana-app/src/",
+                "apps/grafana-app/pkg/",
+                "apps/grafana-app/.config/",
+                "apps/grafana-app/provisioning/",
+                "apps/grafana-app/package.json",
+                "apps/grafana-app/pnpm-lock.yaml",
+                "apps/grafana-app/pnpm-workspace.yaml",
+                "apps/grafana-app/go.mod",
+                "apps/grafana-app/go.sum",
+                "apps/grafana-app/tsconfig.json",
+                "apps/grafana-app/webpack.config.ts",
+                "apps/grafana-app/README.md",
+                "apps/grafana-app/CHANGELOG.md",
+                "apps/grafana-app/LICENSE",
                 "observability/grafana/provisioning/",
                 "deploy/docker/aws-grafana.Dockerfile"
               ]
@@ -92,7 +124,6 @@ jobs:
               "paths": [
                 "services/aiops-server/app/",
                 "services/aiops-server/runbooks/",
-                "services/aiops-server/pyproject.toml",
                 "deploy/docker/aws-aiops.Dockerfile"
               ]
             }
@@ -105,36 +136,43 @@ jobs:
               AFFECTED_APPS_JSON=$(jq -nc --arg svc "$DISPATCH_SERVICE" '[$svc]')
             fi
           else
+            DIFF_SPEC=""
             if [ "$EVENT_NAME" = "pull_request" ]; then
-              BASE="$PR_BASE_SHA"
-              HEAD="$PR_HEAD_SHA"
+              # Three-dot diff isolates only changes introduced by the PR branch against merge-base.
+              DIFF_SPEC="${PR_BASE_SHA}...${PR_HEAD_SHA}"
             else
               BASE="$PUSH_BEFORE_SHA"
               HEAD="$HEAD_SHA"
               if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "${BASE}^{commit}" 2>/dev/null; then
                 if git rev-parse --verify HEAD^ >/dev/null 2>&1; then
-                  BASE="HEAD^"
-                  HEAD="HEAD"
+                  DIFF_SPEC="HEAD^..HEAD"
                 else
-                  BASE=""
+                  DIFF_SPEC=""
                 fi
+              else
+                DIFF_SPEC="${BASE}..${HEAD}"
               fi
             fi
 
-            if [ -z "$BASE" ]; then
+            if [ -z "$DIFF_SPEC" ]; then
               echo "No base commit available -> build all services."
               AFFECTED_APPS_JSON=$(echo "$SERVICES_JSON" | jq -c '[.[].name]')
             else
-              echo "Diff range: BASE=$BASE HEAD=$HEAD"
-              CHANGED_FILES=$(git diff --name-only --diff-filter=ACMRT "$BASE" "$HEAD" || true)
-              echo "Changed files:"
+              echo "Diff range: $DIFF_SPEC"
+              # Include D (Deleted) so file removals inside a service also trigger a clean rebuild.
+              RAW_CHANGED_FILES=$(git diff --name-only --diff-filter=ACDMRT "$DIFF_SPEC" || true)
+              # Exclude non-packaged test files inside src/pkg from forcing Docker rebuilds.
+              CHANGED_FILES=$(printf '%s\n' "$RAW_CHANGED_FILES" \
+                | grep -Ev '(\.spec\.ts|\.test\.[a-z]+|_test\.go)$' || true)
+
+              echo "Changed runtime files:"
               printf '%s\n' "$CHANGED_FILES"
 
               GLOBAL_CHANGED=$(printf '%s\n' "$CHANGED_FILES" \
-                | grep -E '^(\.dockerignore|\.github/workflows/build-push-ecr\.yml)$' || true)
+                | grep -E '^\.dockerignore$' || true)
 
               if [ -n "$GLOBAL_CHANGED" ]; then
-                echo "Global Docker/CI file changed -> build all services."
+                echo ".dockerignore changed -> build all services."
                 AFFECTED_APPS_JSON=$(echo "$SERVICES_JSON" | jq -c '[.[].name]')
               else
                 AFFECTED_APPS_JSON=$(echo "$SERVICES_JSON" | jq -c \
@@ -175,7 +213,7 @@ jobs:
           echo "matrix=$MATRIX" >> "$GITHUB_OUTPUT"
 
   docker:
-    name: Build ${{ matrix.name }}
+    name: Build & Deploy ${{ matrix.name }}
     runs-on: ubuntu-latest
     needs: check
     if: ${{ fromJson(needs.check.outputs.matrix).include[0] != null }}
@@ -209,7 +247,7 @@ jobs:
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           aws-region: us-east-1
-          role-session-name: infrapulse-ecr-${{ matrix.name }}-${{ github.run_id }}
+          role-session-name: infrapulse-ci-${{ matrix.name }}-${{ github.run_id }}
 
       - name: Login to Amazon ECR Public
         if: ${{ github.event_name != 'pull_request' }}
@@ -234,6 +272,118 @@ jobs:
           cache-from: type=gha,scope=${{ matrix.name }}
           cache-to: type=gha,mode=max,scope=${{ matrix.name }}
 
+      - name: Deploy new digest to ECS (${{ env.ECS_REGION }})
+        id: deploy_ecs
+        if: ${{ github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.deploy_ecs) }}
+        shell: bash
+        env:
+          SERVICE_NAME: ${{ matrix.name }}
+          IMAGE: ${{ steps.meta.outputs.image }}
+          PUSHED_DIGEST: ${{ steps.build_push.outputs.digest }}
+        run: |
+          set -euo pipefail
+
+          IMAGE_REF="${IMAGE}@${PUSHED_DIGEST}"
+
+          ERR_FILE=$(mktemp)
+          set +e
+          SVC_JSON=$(aws ecs describe-services \
+            --cluster "$ECS_CLUSTER" \
+            --services "$SERVICE_NAME" \
+            --region "$ECS_REGION" \
+            --output json 2>"$ERR_FILE")
+          DESCRIBE_RC=$?
+          set -e
+
+          if [ "$DESCRIBE_RC" -ne 0 ]; then
+            ERR_TEXT=$(cat "$ERR_FILE")
+            rm -f "$ERR_FILE"
+            if echo "$ERR_TEXT" | grep -qE 'ClusterNotFoundException|ServiceNotFoundException'; then
+              echo "ECS cluster/service not present ($ERR_TEXT). Skipping rollout."
+              echo "status=Skipped (ECS cluster/service not created)" >> "$GITHUB_OUTPUT"
+              echo "task_def=—" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "::error::Failed to describe ECS service '$SERVICE_NAME': $ERR_TEXT"
+            exit "$DESCRIBE_RC"
+          fi
+          rm -f "$ERR_FILE"
+
+          SVC_STATUS=$(echo "$SVC_JSON" | jq -r '.services[0].status // "MISSING"')
+          DESIRED_COUNT=$(echo "$SVC_JSON" | jq -r '.services[0].desiredCount // 0')
+
+          if [ "$SVC_STATUS" != "ACTIVE" ] || [ "$DESIRED_COUNT" -lt 1 ]; then
+            echo "ECS service '$SERVICE_NAME' on cluster '$ECS_CLUSTER' is not active (status=$SVC_STATUS, desired=$DESIRED_COUNT). Skipping rollout."
+            echo "status=Skipped (ECS service inactive: status=${SVC_STATUS}, desired=${DESIRED_COUNT})" >> "$GITHUB_OUTPUT"
+            echo "task_def=—" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          CURRENT_TD_ARN=$(echo "$SVC_JSON" | jq -r '.services[0].taskDefinition')
+          echo "Current task definition: $CURRENT_TD_ARN"
+
+          TD_JSON=$(aws ecs describe-task-definition \
+            --task-definition "$CURRENT_TD_ARN" \
+            --region "$ECS_REGION" \
+            --query 'taskDefinition' \
+            --output json)
+
+          # Update image ONLY on the owned application container and secret-init (keep sidecars like cloudflared intact).
+          NEW_TD_JSON=$(echo "$TD_JSON" | jq -c \
+            --arg svc "$SERVICE_NAME" \
+            --arg img "$IMAGE_REF" '
+            .containerDefinitions |= map(
+              if (.name == $svc or .name == "secret-init")
+              then .image = $img
+              else .
+              end
+            )
+            | del(
+                .taskDefinitionArn,
+                .revision,
+                .status,
+                .requiresAttributes,
+                .compatibilities,
+                .registeredAt,
+                .registeredBy,
+                .deregisteredAt
+              )
+            | with_entries(select(.value != null))
+          ')
+
+          NEW_TD_ARN=$(aws ecs register-task-definition \
+            --region "$ECS_REGION" \
+            --cli-input-json "$NEW_TD_JSON" \
+            --query 'taskDefinition.taskDefinitionArn' \
+            --output text)
+
+          echo "Registered new task definition: $NEW_TD_ARN"
+
+          aws ecs update-service \
+            --cluster "$ECS_CLUSTER" \
+            --service "$SERVICE_NAME" \
+            --task-definition "$NEW_TD_ARN" \
+            --force-new-deployment \
+            --region "$ECS_REGION" \
+            --output json >/dev/null
+
+          echo "Waiting for ECS service '$SERVICE_NAME' to stabilize..."
+          aws ecs wait services-stable \
+            --cluster "$ECS_CLUSTER" \
+            --services "$SERVICE_NAME" \
+            --region "$ECS_REGION"
+
+          FINAL_ROLLOUT=$(aws ecs describe-services \
+            --cluster "$ECS_CLUSTER" \
+            --services "$SERVICE_NAME" \
+            --region "$ECS_REGION" \
+            --query 'services[0].deployments[?status==`PRIMARY`].rolloutState | [0]' \
+            --output text)
+
+          echo "ECS service '$SERVICE_NAME' stabilized: rolloutState=$FINAL_ROLLOUT taskDefinition=$NEW_TD_ARN"
+          echo "status=Deployed (${FINAL_ROLLOUT})" >> "$GITHUB_OUTPUT"
+          echo "task_def=${NEW_TD_ARN}" >> "$GITHUB_OUTPUT"
+
       - name: Prune old ECR Public images
         if: ${{ github.event_name != 'pull_request' }}
         shell: bash
@@ -243,7 +393,9 @@ jobs:
           SHA_TAG: ${{ steps.meta.outputs.sha_tag }}
           TFVARS_KEY: ${{ matrix.tfvars_key }}
           PUSHED_DIGEST: ${{ steps.build_push.outputs.digest }}
-          KEEP_RAW: ${{ inputs.keep_images || vars.ECR_KEEP_IMAGES || '1' }}
+          ECS_DEPLOY_STATUS: ${{ steps.deploy_ecs.outputs.status || 'Disabled (deploy_ecs=false)' }}
+          ECS_TASK_DEF: ${{ steps.deploy_ecs.outputs.task_def || '—' }}
+          KEEP_RAW: ${{ inputs.keep_images || vars.ECR_KEEP_IMAGES || '3' }}
         run: |
           set -euo pipefail
 
@@ -306,12 +458,14 @@ jobs:
           fi
 
           {
-            echo "### ECR Public Push: \`${REPO}\`"
+            echo "### ECR Public Push & ECS Rollout: \`${REPO}\`"
             echo ""
             echo "| Field | Value |"
             echo "| --- | --- |"
             echo "| Image | \`${IMAGE}:${SHA_TAG}\` (+ \`:latest\`) |"
             echo "| Digest | \`${PUSHED_DIGEST}\` |"
+            echo "| ECS Rollout | **${ECS_DEPLOY_STATUS}** |"
+            echo "| Task Definition | \`${ECS_TASK_DEF}\` |"
             echo "| Terraform \`tfvars\` | \`${TFVARS_KEY} = \"${PUSHED_DIGEST}\"\` |"
             echo "| Prune summary | Total before: **${TOTAL}** · Kept: **${KEPT_COUNT}** (limit ${KEEP}) · Deleted: **${DELETED_ACTUAL}** |"
             echo ""

@@ -345,4 +345,8 @@ resource "aws_ecs_service" "service" {
     aws_iam_role_policy_attachment.ecs_metric_read,
     aws_lb_listener.grafana_https,
   ]
+
+  lifecycle {
+    ignore_changes = [task_definition]
+  }
 }
