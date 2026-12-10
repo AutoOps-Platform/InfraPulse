@@ -481,19 +481,19 @@ function PredictiveWarningCard({ warning }: { warning: PredictiveWarning }) {
           color={isExhaustion ? 'orange' : 'purple'}
         />
         {warning.eta_hours !== undefined && warning.eta_hours !== null && (
-          <Badge text={`ETA ~${warning.eta_hours.toFixed(1)}h`} color="red" />
+          <Badge text={`Dự kiến đầy ~${warning.eta_hours.toFixed(1)}h`} color="red" />
         )}
         {warning.z_score !== undefined && warning.z_score !== null && (
-          <Badge text={`Z-score ${warning.z_score.toFixed(2)}σ`} color="purple" />
+          <Badge text={`Độ lệch ${warning.z_score.toFixed(2)}σ`} color="purple" />
         )}
         <span className={ui.tag}>
           Hiện tại: <strong>{warning.current_value.toFixed(1)}</strong> / Ngưỡng {warning.threshold.toFixed(1)}
         </span>
         {warning.slope_per_hour !== undefined && warning.slope_per_hour !== null && (
-          <span className={ui.tag}>+{warning.slope_per_hour.toFixed(2)}/h</span>
+          <span className={ui.tag}>+{warning.slope_per_hour.toFixed(2)}/giờ</span>
         )}
         {warning.baseline_mean !== undefined && warning.baseline_mean !== null && (
-          <span className={ui.tag}>Baseline: {warning.baseline_mean.toFixed(1)}</span>
+          <span className={ui.tag}>Trung bình: {warning.baseline_mean.toFixed(1)}</span>
         )}
       </div>
 
@@ -789,11 +789,11 @@ export function SaSaAssistantPanel({ onClose, fullPage = false }: SaSaAssistantP
   }, [runbooks, runbookSearch]);
 
   return (
-    <section className={`${ui.panel} ${fullPage ? ui.panelFullPage : ''}`} aria-label="SaSa AI Assistant">
+    <section className={`${ui.panel} ${fullPage ? ui.panelFullPage : ''}`} aria-label="Trợ lý SaSa AI">
       <div className={ui.header}>
         <div className={ui.brandWrap}>
           <div>
-            <h3 className={ui.brandTitle}>SaSa AI Assistant</h3>
+            <h3 className={ui.brandTitle}>Trợ lý SaSa AI</h3>
             <span className={ui.brandSub}>
               Hỏi đáp tình trạng hệ thống bằng tiếng Việt/Anh, dự báo sớm nguy cơ quá tải &amp; tra cứu hướng dẫn xử lý sự cố.
             </span>
@@ -801,7 +801,7 @@ export function SaSaAssistantPanel({ onClose, fullPage = false }: SaSaAssistantP
         </div>
 
         <div className={ui.headerRight}>
-          <div className={ui.tabs} role="tablist" aria-label="SaSa AI tabs">
+          <div className={ui.tabs} role="tablist" aria-label="Chức năng Trợ lý SaSa AI">
             <button
               type="button"
               role="tab"
@@ -809,7 +809,7 @@ export function SaSaAssistantPanel({ onClose, fullPage = false }: SaSaAssistantP
               className={`${ui.tab} ${activeTab === 'chat' ? ui.tabActive : ''}`}
               onClick={() => setActiveTab('chat')}
             >
-              Chat
+              Trò chuyện
             </button>
             <button
               type="button"
@@ -818,7 +818,7 @@ export function SaSaAssistantPanel({ onClose, fullPage = false }: SaSaAssistantP
               className={`${ui.tab} ${activeTab === 'predictive' ? ui.tabActive : ''}`}
               onClick={() => setActiveTab('predictive')}
             >
-              Dự báo (Predictive)
+              Dự báo
             </button>
             <button
               type="button"
@@ -827,11 +827,11 @@ export function SaSaAssistantPanel({ onClose, fullPage = false }: SaSaAssistantP
               className={`${ui.tab} ${activeTab === 'runbooks' ? ui.tabActive : ''}`}
               onClick={() => setActiveTab('runbooks')}
             >
-              Runbooks
+              Sổ tay xử lý
             </button>
           </div>
           {onClose && (
-            <IconButton name="times" aria-label="Đóng SaSa AI Assistant" tooltip="Đóng" onClick={onClose} />
+            <IconButton name="times" aria-label="Đóng Trợ lý SaSa AI" tooltip="Đóng" onClick={onClose} />
           )}
         </div>
       </div>
@@ -891,11 +891,11 @@ export function SaSaAssistantPanel({ onClose, fullPage = false }: SaSaAssistantP
                         <>
                           <div className={ui.metaRow}>
                             <Badge text={msg.response.detected_intent} color="blue" />
-                            {msg.response.window && <span className={ui.tag}>Window: {msg.response.window}</span>}
+                            {msg.response.window && <span className={ui.tag}>Khung thời gian: {msg.response.window}</span>}
                             <span className={ui.tag}>
                               Phản hồi: {msg.response.latency_ms}ms
                             </span>
-                            {msg.response.degraded && <Badge text="Degraded" color="orange" />}
+                            {msg.response.degraded && <Badge text="Dữ liệu một phần" color="orange" />}
                           </div>
 
                           <PromqlCollapsible queries={msg.response.promql_executed ?? []} />
@@ -1042,7 +1042,7 @@ export function SaSaAssistantPanel({ onClose, fullPage = false }: SaSaAssistantP
               Phát hiện sớm nguy cơ đầy RAM/ổ đĩa và biến động bất thường về CPU/mạng trên toàn bộ máy chủ trong 24 giờ gần nhất.
             </div>
             <Button variant="primary" icon="sync" disabled={scanLoading} onClick={() => void runPredictiveScan()}>
-              Quét dự báo 24h (Predictive Scan)
+              Quét dự báo 24 giờ
             </Button>
           </div>
 
@@ -1065,11 +1065,11 @@ export function SaSaAssistantPanel({ onClose, fullPage = false }: SaSaAssistantP
                   <strong>{scanResult.summary}</strong>
                 </div>
                 <div className={ui.badgeRow}>
-                  <span className={ui.tag}>Hosts: {scanResult.scanned_hosts}</span>
-                  <span className={ui.tag}>Lookback: {scanResult.lookback_hours}h</span>
+                  <span className={ui.tag}>Máy chủ: {scanResult.scanned_hosts}</span>
+                  <span className={ui.tag}>Khung thời gian: {scanResult.lookback_hours} giờ</span>
                   <span className={ui.tag}>Cảnh báo: {scanResult.warnings.length}</span>
                   <span className={ui.tag}>Lúc: {formatTimestamp(scanResult.scanned_at)}</span>
-                  {scanResult.degraded && <Badge text="Degraded" color="orange" />}
+                  {scanResult.degraded && <Badge text="Dữ liệu một phần" color="orange" />}
                 </div>
               </div>
 
@@ -1089,7 +1089,7 @@ export function SaSaAssistantPanel({ onClose, fullPage = false }: SaSaAssistantP
 
           {!scanResult && !scanLoading && !scanError && (
             <div className={ui.emptyState}>
-              Bấm <strong>Quét dự báo 24h (Predictive Scan)</strong> để kiểm tra cảnh báo sớm trước khi sự cố xảy ra.
+              Bấm <strong>Quét dự báo 24 giờ</strong> để kiểm tra cảnh báo sớm trước khi sự cố xảy ra.
             </div>
           )}
         </div>
@@ -1100,15 +1100,15 @@ export function SaSaAssistantPanel({ onClose, fullPage = false }: SaSaAssistantP
           <div className={ui.toolbar}>
             <div style={{ width: '340px', maxWidth: '100%' }}>
               <Input
-                aria-label="Tìm kiếm Runbooks"
-                placeholder="Tìm theo tiêu đề, domain, OS, action_id…"
+                aria-label="Tìm kiếm sổ tay xử lý"
+                placeholder="Tìm theo tiêu đề, phạm vi, hệ điều hành…"
                 value={runbookSearch}
                 onChange={(e) => setRunbookSearch(e.currentTarget.value)}
               />
             </div>
             <div className={ui.badgeRow}>
               <span className={ui.tag}>
-                Hiển thị {filteredRunbooks.length} / {runbooksTotal} runbooks
+                Hiển thị {filteredRunbooks.length} / {runbooksTotal} hướng dẫn
               </span>
               <Button variant="secondary" icon="sync" disabled={runbooksLoading} onClick={() => void loadRunbooks()}>
                 Tải lại
@@ -1117,19 +1117,19 @@ export function SaSaAssistantPanel({ onClose, fullPage = false }: SaSaAssistantP
           </div>
 
           {runbooksError && (
-            <Alert severity="error" title="Không thể tải danh mục Runbooks" onRemove={() => setRunbooksError(undefined)}>
+            <Alert severity="error" title="Không thể tải sổ tay xử lý" onRemove={() => setRunbooksError(undefined)}>
               {runbooksError}
             </Alert>
           )}
 
           {runbooksLoading && (
             <div className={ui.metaRow} role="status">
-              <Spinner /> Đang tải danh mục Runbooks…
+              <Spinner /> Đang tải sổ tay xử lý…
             </div>
           )}
 
           {!runbooksLoading && !runbooksError && filteredRunbooks.length === 0 && (
-            <div className={ui.emptyState}>Không tìm thấy runbook nào khớp với từ khóa.</div>
+            <div className={ui.emptyState}>Không tìm thấy hướng dẫn nào khớp với từ khóa.</div>
           )}
 
           {!runbooksLoading && filteredRunbooks.length > 0 && (
@@ -1145,7 +1145,7 @@ export function SaSaAssistantPanel({ onClose, fullPage = false }: SaSaAssistantP
 
                   <div className={ui.badgeRow}>
                     <Badge text={rb.domain.toUpperCase()} color="blue" />
-                    <span className={ui.tag}>OS: {rb.os_type}</span>
+                    <span className={ui.tag}>HĐH: {rb.os_type}</span>
                     {rb.action_id && <span className={`${ui.tag} ${ui.monoVal}`}>{rb.action_id}</span>}
                   </div>
 
@@ -1153,7 +1153,7 @@ export function SaSaAssistantPanel({ onClose, fullPage = false }: SaSaAssistantP
 
                   {rb.prechecks.length > 0 && (
                     <div>
-                      <div className={ui.sectionLabel}>Prechecks</div>
+                      <div className={ui.sectionLabel}>Kiểm tra trước khi xử lý</div>
                       <ul className={ui.runbookList}>
                         {rb.prechecks.map((item, idx) => (
                           <li key={idx}>{item}</li>
@@ -1164,7 +1164,7 @@ export function SaSaAssistantPanel({ onClose, fullPage = false }: SaSaAssistantP
 
                   {rb.postchecks.length > 0 && (
                     <div>
-                      <div className={ui.sectionLabel}>Postchecks</div>
+                      <div className={ui.sectionLabel}>Kiểm tra sau khi xử lý</div>
                       <ul className={ui.runbookList}>
                         {rb.postchecks.map((item, idx) => (
                           <li key={idx}>{item}</li>
@@ -1175,7 +1175,7 @@ export function SaSaAssistantPanel({ onClose, fullPage = false }: SaSaAssistantP
 
                   {rb.rollback && (
                     <div>
-                      <div className={ui.sectionLabel}>Rollback</div>
+                      <div className={ui.sectionLabel}>Hướng dẫn hoàn tác</div>
                       <p className={ui.answerText}>{rb.rollback}</p>
                     </div>
                   )}

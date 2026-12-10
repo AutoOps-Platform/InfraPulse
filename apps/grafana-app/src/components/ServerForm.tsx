@@ -11,7 +11,7 @@ const reserved = new Set(['password', 'secret', 'token', 'api_key', 'authorizati
 export function parseMetadata(text: string): Record<string, unknown> {
   const value: unknown = JSON.parse(text);
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    throw new Error('Metadata must be a JSON object.');
+    throw new Error('Thông tin bổ sung phải là một đối tượng JSON hợp lệ.');
   }
   const visit = (item: unknown, depth: number): boolean => {
     if (depth > 4) {
@@ -43,7 +43,7 @@ export function parseMetadata(text: string): Record<string, unknown> {
   };
   if (new TextEncoder().encode(JSON.stringify(value)).length > 4096 || !visit(value, 1)) {
     throw new Error(
-      'Metadata must be non-secret, ≤4 KiB UTF-8, depth ≤4, strings ≤512 and keys ≤64 characters; credential field names and control characters are forbidden.'
+      'Thông tin bổ sung không được chứa bí mật, dung lượng ≤ 4 KiB, tối đa 4 cấp lồng nhau, chuỗi ≤ 512 ký tự và khóa ≤ 64 ký tự.'
     );
   }
   return value as Record<string, unknown>;
@@ -80,16 +80,16 @@ export function ServerForm({
         environment.length > 64 ||
         controls.test(environment)
       ) {
-        throw new Error('Name must be 1–128 characters and environment 1–64, without control characters.');
+        throw new Error('Tên máy chủ dài 1–128 ký tự và môi trường dài 1–64 ký tự, không chứa ký tự điều khiển.');
       }
       input = { name, os, environment, metadata: parseMetadata(metadata) };
     } catch (failure: unknown) {
       setValidation(
         failure instanceof SyntaxError
-          ? 'Metadata must be valid JSON.'
+          ? 'Thông tin bổ sung phải đúng định dạng JSON.'
           : failure instanceof Error
             ? failure.message
-            : 'Invalid fields.'
+            : 'Thông tin nhập chưa hợp lệ.'
       );
       return;
     }
@@ -103,7 +103,7 @@ export function ServerForm({
   };
   return (
     <Modal
-      title={server ? 'Edit Server' : 'Add Server'}
+      title={server ? 'Chỉnh sửa máy chủ' : 'Thêm máy chủ mới'}
       isOpen
       onDismiss={() => {
         if (!action.pending) {
@@ -112,18 +112,20 @@ export function ServerForm({
       }}
     >
       <form className={s.form} onSubmit={submit}>
-        <Field label="Server name" required>
+        <Field label="Tên máy chủ" required>
           <Input
-            aria-label="Server name"
+            aria-label="Tên máy chủ"
+            placeholder="vd: web-prod-01"
             value={name}
             required
             maxLength={128}
             onChange={(e) => setName(e.currentTarget.value)}
           />
         </Field>
-        <Field label="Environment" required>
+        <Field label="Môi trường" required>
           <Input
-            aria-label="Environment"
+            aria-label="Môi trường"
+            placeholder="vd: production, staging, lab"
             value={environment}
             required
             maxLength={64}
@@ -131,7 +133,7 @@ export function ServerForm({
           />
         </Field>
         <Choice
-          label="Operating system"
+          label="Hệ điều hành"
           value={os}
           options={[
             { label: 'Linux', value: 'linux' },
@@ -139,35 +141,35 @@ export function ServerForm({
           ]}
           onChange={(value) => setOs(value as Os)}
         />
-        <Field label="Non-secret metadata JSON" description="Object ≤4 KiB; never enter passwords, tokens or API keys.">
+        <Field label="Thông tin bổ sung (JSON)" description="Đối tượng JSON ≤ 4 KiB; tuyệt đối không nhập mật khẩu, token hoặc khóa bí mật.">
           <TextArea
-            aria-label="Non-secret metadata JSON"
+            aria-label="Thông tin bổ sung JSON"
             value={metadata}
             rows={8}
             onChange={(e) => setMetadata(e.currentTarget.value)}
           />
         </Field>
         {server && (
-          <Alert severity="info" title="OS changes are constrained">
-            Disconnect and retire the active agent on this VM before changing its operating system. Refresh the page if a conflict occurs.
+          <Alert severity="info" title="Lưu ý khi đổi hệ điều hành">
+            Cần ngắt kết nối và gỡ cài đặt tác nhân giám sát hiện tại trước khi đổi hệ điều hành. Hãy làm mới trang nếu xảy ra xung đột.
           </Alert>
         )}
         {validation && (
-          <Alert severity="error" title="Check form">
+          <Alert severity="error" title="Kiểm tra lại biểu mẫu">
             {validation}
           </Alert>
         )}
         <ActionState {...action} />
         <Modal.ButtonRow>
           <Button type="button" variant="secondary" disabled={action.pending} onClick={onClose}>
-            Cancel
+            Hủy
           </Button>
           <Button type="submit" disabled={action.pending || Boolean(action.error)}>
-            {action.pending ? 'Saving…' : 'Save Server'}
+            {action.pending ? 'Đang lưu…' : 'Lưu máy chủ'}
           </Button>
         </Modal.ButtonRow>
         {action.error && (
-          <p>Inspect the Server inventory before reopening this form; this request is never automatically retried.</p>
+          <p>Vui lòng kiểm tra lại danh sách máy chủ trước khi mở lại biểu mẫu này.</p>
         )}
       </form>
     </Modal>

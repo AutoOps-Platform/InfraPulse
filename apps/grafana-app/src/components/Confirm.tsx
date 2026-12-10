@@ -46,20 +46,20 @@ export function Confirm({
         }
       }}
     >
-      <Alert severity="warning" title="Confirm sensitive operation">
+      <Alert severity="warning" title="Xác nhận thao tác quan trọng">
         {warning}
       </Alert>
       {error && (
-        <Alert severity="error" title="Result not confirmed">
-          {error} Inspect state before deciding whether to repeat this action.
+        <Alert severity="error" title="Chưa xác nhận được kết quả">
+          {error} Vui lòng kiểm tra lại trạng thái trước khi thử lại.
         </Alert>
       )}
       <Modal.ButtonRow>
         <Button variant="secondary" disabled={pending} onClick={onClose}>
-          Cancel
+          Hủy
         </Button>
         <Button variant="destructive" disabled={pending || Boolean(error)} onClick={() => void submit()}>
-          {pending ? 'Submitting…' : 'Confirm'}
+          {pending ? 'Đang xử lý…' : 'Xác nhận'}
         </Button>
       </Modal.ButtonRow>
     </Modal>

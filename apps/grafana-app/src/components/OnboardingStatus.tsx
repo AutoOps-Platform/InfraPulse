@@ -8,20 +8,45 @@ const POLL_MS = 10000;
 const VIEW_LIMIT_MS = 60 * 60 * 1000;
 const terminal = (p: OnboardingProgress) => ['Success', 'Failed', 'Expired'].includes(p.state) || ['CleanupRequired', 'Retired'].includes(p.stage);
 const reasons: Record<OnboardingErrorCode, string> = {
-  activation_ambiguous: 'Activation outcome is ambiguous; inspect persisted progress before unused-activation recovery.',
-  activation_expired: 'The activation expired. Only a confirmed unused activation can be regenerated.',
-  activation_unavailable: 'Activation creation or reconciliation is unavailable. Do not replay a download.',
-  registration_conflict: 'Registration identity conflicts. Operator investigation is required.',
-  platform_mismatch: 'The registered platform does not match inventory. Operator investigation is required.',
-  configuration_failed: 'Managed-node configuration failed. A registered Active node may use retry-config.',
-  configuration_timeout: 'Configuration did not finish within its deadline; inspect before retry-config.',
-  verification_timeout: 'Metric verification did not finish within its deadline. Configuration is not metric evidence.',
-  metrics_unavailable: 'Metric evidence could not be read. This is not evidence that the host is Offline.',
-  permission_denied: 'A required backend permission was denied. An operator must correct it.',
-  contract_unqualified: 'Required protected assets or native contracts are not qualified; installation is unavailable.',
-  cleanup_required: 'Cleanup is uncertain. The capacity slot remains reserved; manual operator recovery is required.',
-  dependency_unavailable: 'A required dependency is unavailable. Inspect persisted progress; do not replay mutations.',
-  superseded: 'This attempt was superseded by a later generation.',
+  activation_ambiguous: 'Kết quả kích hoạt chưa rõ ràng; vui lòng kiểm tra lại tiến độ trước khi tạo lại mã kích hoạt.',
+  activation_expired: 'Mã kích hoạt đã hết hạn. Bạn có thể tạo lại mã kích hoạt mới nếu mã cũ chưa được sử dụng.',
+  activation_unavailable: 'Tạm thời không thể tạo hoặc đối chiếu mã kích hoạt. Vui lòng thử lại sau.',
+  registration_conflict: 'Phát hiện xung đột định danh đăng ký. Cần quản trị viên kiểm tra trực tiếp.',
+  platform_mismatch: 'Hệ điều hành đăng ký không khớp với khai báo ban đầu. Cần quản trị viên kiểm tra.',
+  configuration_failed: 'Cấu hình giám sát từ xa thất bại. Nếu máy chủ đã kết nối, hãy thử chạy lại cấu hình.',
+  configuration_timeout: 'Quá trình cấu hình vượt quá thời gian chờ; hãy kiểm tra máy chủ trước khi thử lại.',
+  verification_timeout: 'Quá trình xác minh dữ liệu giám sát vượt quá thời gian chờ.',
+  metrics_unavailable: 'Chưa đọc được dữ liệu giám sát. Điều này không đồng nghĩa máy chủ đã tắt.',
+  permission_denied: 'Hệ thống thiếu quyền thực hiện thao tác. Quản trị viên cần kiểm tra phân quyền.',
+  contract_unqualified: 'Gói cài đặt chưa sẵn sàng cho hệ điều hành này.',
+  cleanup_required: 'Quá trình gỡ cài đặt chưa hoàn tất. Quản trị viên cần kiểm tra và xử lý thủ công.',
+  dependency_unavailable: 'Dịch vụ phụ thuộc tạm thời không khả dụng. Vui lòng thử lại sau.',
+  superseded: 'Lần cài đặt này đã được thay thế bởi phiên bản mới hơn.',
+};
+const stateLabels: Record<string, string> = {
+  Pending: 'Đang chờ',
+  Success: 'Hoàn tất',
+  Failed: 'Thất bại',
+  Expired: 'Hết hạn',
+};
+const stageLabels: Record<string, string> = {
+  AwaitingBootstrap: 'Chờ cài đặt',
+  AwaitingRegistration: 'Chờ kết nối',
+  ReconcilingActivation: 'Đang đối chiếu',
+  Configuring: 'Đang cấu hình',
+  VerifyingMetrics: 'Đang kiểm tra dữ liệu',
+  Complete: 'Sẵn sàng',
+  Failed: 'Lỗi',
+  Expired: 'Hết hạn',
+  Decommissioning: 'Đang gỡ cài đặt',
+  CleanupRequired: 'Cần dọn dẹp',
+  Retired: 'Đã gỡ',
+};
+const healthLabels: Record<string, string> = {
+  Fresh: 'Ổn định',
+  Stale: 'Dữ liệu cũ',
+  Offline: 'Mất kết nối',
+  Unknown: 'Chưa rõ',
 };
 export function alertSyncCurrent(p: OnboardingProgress): boolean {
   return p.bindingState === 'Active' && p.alertSync.state === 'Synced' && p.alertSync.generation === p.generation && p.alertSync.desiredHash !== null && p.alertSync.syncedAt !== null;
@@ -31,31 +56,34 @@ const observedTime = (value: string | null) => value === null ? 'Chưa xác minh
 export function OnboardingStatus({ progress: p, configuration, unavailable = false, compact = false }: { progress: OnboardingProgress; configuration?: ConfigurationObservation; unavailable?: boolean; compact?: boolean }) {
   const health = unavailable ? 'Unknown' : p.monitoring.health;
   const synced = !unavailable && alertSyncCurrent(p);
-  if (compact) return <span>{p.state} / {p.stage} · Metrics {health} · {synced ? 'Alert receipt current' : 'Alert sync required'}</span>;
+  const stateLabel = stateLabels[p.state] ?? p.state;
+  const stageLabel = stageLabels[p.stage] ?? p.stage;
+  const healthLabel = healthLabels[health] ?? health;
+  if (compact) return <span>{stateLabel} / {stageLabel} · Dữ liệu: {healthLabel} · {synced ? 'Cảnh báo đã đồng bộ' : 'Cần đồng bộ cảnh báo'}</span>;
   return (
-    <section aria-label="Server onboarding status">
-      <h2>Onboarding: {p.state}</h2>
-      <p>Stage: {p.stage} · Generation: {p.generation} · Binding: {p.bindingState ?? 'None'}</p>
-      <p>Activation expiry: {observedTime(p.expiresAt)} · Next backend work: {observedTime(p.nextRunAt)}</p>
-      <p>Onboarding availability: {p.availability.available ? 'Release ready for this OS' : 'release_missing — bootstrap/retry disabled'}</p>
+    <section aria-label="Trạng thái cài đặt máy chủ">
+      <h2>Trạng thái cài đặt: {stateLabel}</h2>
+      <p>Giai đoạn: {stageLabel} · Phiên bản cài đặt: {p.generation} · Liên kết: {p.bindingState ?? 'Chưa có'}</p>
+      <p>Hạn kích hoạt: {observedTime(p.expiresAt)} · Lần xử lý tiếp theo: {observedTime(p.nextRunAt)}</p>
+      <p>Gói cài đặt: {p.availability.available ? 'Sẵn sàng cho hệ điều hành này' : 'Chưa có gói cài đặt phù hợp'}</p>
       <dl>
-        <dt>Observed hostname / IP</dt><dd>{observed(p.agent.hostname)} / {observed(p.agent.ipAddress)}</dd>
-        <dt>Observed OS version / Agent ID</dt><dd>{observed(p.agent.osVersion)} / {observed(p.agent.nodeId)}</dd>
-        <dt>Agent status / version / last ping</dt><dd>{observed(p.agent.ssmStatus)} / {observed(p.agent.ssmAgentVersion)} / {observedTime(p.agent.ssmLastPingAt)}</dd>
-        <dt>Metrics collector / service</dt><dd>{observed(p.agent.cloudWatchVersion)} / {observed(p.agent.cloudWatchServiceState)}</dd>
-        <dt>Metadata observed at</dt><dd>{observedTime(p.agent.observedAt)}</dd>
-        <dt>Configuration revision</dt><dd>{observed(configuration?.version ?? null)}</dd>
-        <dt>Remote setup status</dt><dd>{observed(configuration?.status ?? null)}</dd>
-        <dt>Setup requested / started / finished</dt><dd>{observedTime(configuration?.requestedAt ?? null)} / {observedTime(configuration?.startedAt ?? null)} / {observedTime(configuration?.finishedAt ?? null)}</dd>
+        <dt>Tên máy / Địa chỉ IP</dt><dd>{observed(p.agent.hostname)} / {observed(p.agent.ipAddress)}</dd>
+        <dt>Phiên bản HĐH / Mã tác nhân</dt><dd>{observed(p.agent.osVersion)} / {observed(p.agent.nodeId)}</dd>
+        <dt>Trạng thái kết nối / Phiên bản / Lần phản hồi cuối</dt><dd>{observed(p.agent.ssmStatus)} / {observed(p.agent.ssmAgentVersion)} / {observedTime(p.agent.ssmLastPingAt)}</dd>
+        <dt>Bộ thu thập dữ liệu / Dịch vụ</dt><dd>{observed(p.agent.cloudWatchVersion)} / {observed(p.agent.cloudWatchServiceState)}</dd>
+        <dt>Thời điểm ghi nhận thông tin</dt><dd>{observedTime(p.agent.observedAt)}</dd>
+        <dt>Phiên bản cấu hình</dt><dd>{observed(configuration?.version ?? null)}</dd>
+        <dt>Trạng thái cấu hình từ xa</dt><dd>{observed(configuration?.status ?? null)}</dd>
+        <dt>Thời gian yêu cầu / Bắt đầu / Hoàn tất</dt><dd>{observedTime(configuration?.requestedAt ?? null)} / {observedTime(configuration?.startedAt ?? null)} / {observedTime(configuration?.finishedAt ?? null)}</dd>
       </dl>
-      {p.errorCode && <Alert severity="warning" title={p.errorCode}>{reasons[p.errorCode]}</Alert>}
-      {(p.stage === 'CleanupRequired' || p.bindingState === 'CleanupRequired') && <Alert severity="warning" title="CleanupRequired — slot reserved">No cleanup receipt is asserted here. An operator must investigate the protected lifecycle; this page cannot clear markers or mark cleanup complete.</Alert>}
-      <h3>Independent metrics health: {health}</h3>
-      <p>Last observed sample: {observedTime(p.monitoring.lastObservedSampleAt)} · Last successful query: {observedTime(p.monitoring.lastSuccessfulQueryAt)}</p>
-      <p>Onboarding Success is a stored result, not current metrics health. Unknown/query errors do not mean Offline.</p>
-      <h3>{synced ? 'Alert receipt current' : 'Alert sync required'}</h3>
-      <p>Alert sync: {p.alertSync.state} · Receipt generation: {p.alertSync.generation} · Synced at: {observedTime(p.alertSync.syncedAt)}</p>
-      {!synced && <p>An operator must synchronize alerts and record a receipt for the current generation. This app cannot perform alert synchronization or use an Admin fallback.</p>}
+      {p.errorCode && <Alert severity="warning" title={`Mã lỗi: ${p.errorCode}`}>{reasons[p.errorCode]}</Alert>}
+      {(p.stage === 'CleanupRequired' || p.bindingState === 'CleanupRequired') && <Alert severity="warning" title="Cần kiểm tra dọn dẹp">Hệ thống chưa xác nhận việc gỡ cài đặt đã hoàn tất. Quản trị viên cần kiểm tra trực tiếp trạng thái máy chủ.</Alert>}
+      <h3>Trạng thái thu thập dữ liệu: {healthLabel}</h3>
+      <p>Mẫu dữ liệu gần nhất: {observedTime(p.monitoring.lastObservedSampleAt)} · Lần kiểm tra gần nhất: {observedTime(p.monitoring.lastSuccessfulQueryAt)}</p>
+      <p>Trạng thái cài đặt và sức khỏe thu thập dữ liệu được theo dõi độc lập. Trạng thái "Chưa rõ" không đồng nghĩa máy chủ đã tắt.</p>
+      <h3>{synced ? 'Cảnh báo đã đồng bộ' : 'Cần đồng bộ cảnh báo'}</h3>
+      <p>Đồng bộ cảnh báo: {p.alertSync.state} · Phiên bản: {p.alertSync.generation} · Đồng bộ lúc: {observedTime(p.alertSync.syncedAt)}</p>
+      {!synced && <p>Quản trị viên cần đồng bộ quy tắc cảnh báo cho phiên bản kết nối hiện tại của máy chủ này.</p>}
     </section>
   );
 }
@@ -66,7 +94,7 @@ export function useOnboardingProgress(serverId: string | undefined) {
   const [progress, setProgress] = useState<OnboardingProgress>();
   const [error, setError] = useState<string>();
   const [reading, setReading] = useState(false);
-  const [pollState, setPollState] = useState('Starting');
+  const [pollState, setPollState] = useState('Đang khởi tạo');
   const readRef = useRef<(manual: boolean) => Promise<OnboardingProgress | undefined>>(async () => undefined);
   const acceptRef = useRef<(p: OnboardingProgress) => void>(() => undefined);
   useEffect(() => {
@@ -83,10 +111,10 @@ export function useOnboardingProgress(serverId: string | undefined) {
     const schedule = () => {
       clear();
       if (!mounted) return;
-      if (performance.now() >= deadline) { setPollState('60-minute polling limit reached; manual reads only'); return; }
-      if (current && terminal(current)) { setPollState('Terminal/manual-recovery state; manual reads only'); return; }
-      if (document.visibilityState !== 'visible') { setPollState('Paused while hidden'); return; }
-      setPollState('Visible GET polling every 10 seconds');
+      if (performance.now() >= deadline) { setPollState('Đã hết giới hạn tự cập nhật 60 phút; hãy bấm Làm mới thủ công'); return; }
+      if (current && terminal(current)) { setPollState('Đã ổn định; bấm Làm mới khi cần kiểm tra lại'); return; }
+      if (document.visibilityState !== 'visible') { setPollState('Tạm dừng cập nhật khi ẩn tab'); return; }
+      setPollState('Tự động cập nhật tiến độ mỗi 10 giây');
       timer = setTimeout(() => { void read(false); }, Math.min(POLL_MS, deadline - performance.now()));
     };
     const read = (manual: boolean): Promise<OnboardingProgress | undefined> => {

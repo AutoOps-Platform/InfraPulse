@@ -5,7 +5,7 @@ import { getStyles } from '../styles';
 
 export const PrincipalContext = createContext<Principal | undefined>(undefined);
 export const useAdmin = () => useContext(PrincipalContext)?.role === 'Admin';
-export const time = (value: string | null | undefined) => (value ? new Date(value).toISOString() : 'Not reported');
+export const time = (value: string | null | undefined) => (value ? new Date(value).toLocaleString('vi-VN') : 'Chưa ghi nhận');
 export function Choice({
   label,
   value,
@@ -33,7 +33,7 @@ export function Choice({
   );
 }
 export const osOptions = [
-  { label: 'All operating systems', value: '' },
+  { label: 'Tất cả hệ điều hành', value: '' },
   { label: 'Linux', value: 'linux' },
   { label: 'Windows', value: 'windows' },
 ];
@@ -47,24 +47,24 @@ export function LoadState({
   if (loading) {
     return (
       <div role="status">
-        <Spinner /> Loading data…
+        <Spinner /> Đang tải dữ liệu…
       </div>
     );
   }
   if (error) {
     return (
-      <Alert severity="error" title="Unable to load data">
+      <Alert severity="error" title="Không thể tải dữ liệu">
         <p>{error}</p>
         <Button variant="secondary" onClick={retry}>
-          Retry
+          Thử lại
         </Button>
       </Alert>
     );
   }
   if (empty) {
     return (
-      <Alert severity="info" title="No matching records">
-        Try changing the filters, or create a resource if your role permits.
+      <Alert severity="info" title="Chưa có dữ liệu phù hợp">
+        Hãy thử thay đổi bộ lọc hoặc thêm mới nếu tài khoản của bạn có quyền quản trị.
       </Alert>
     );
   }
@@ -74,12 +74,12 @@ export function ActionState({ error, notice }: { error?: string; notice?: string
   return (
     <>
       {error && (
-        <Alert severity="error" title="Action was not confirmed">
+        <Alert severity="error" title="Thao tác chưa hoàn tất">
           {error}
         </Alert>
       )}
       {notice && (
-        <Alert severity="success" title="Changes saved">
+        <Alert severity="success" title="Đã lưu thay đổi">
           {notice}
         </Alert>
       )}
@@ -101,13 +101,13 @@ export function Pager({
 }) {
   const s = useStyles2(getStyles);
   return (
-    <div className={s.row} aria-label="Pagination">
+    <div className={s.row} aria-label="Phân trang">
       <Button variant="secondary" disabled={loading || page <= 1} onClick={previous}>
-        Previous
+        Trước
       </Button>
-      <span>Page {page}</span>
+      <span>Trang {page}</span>
       <Button variant="secondary" disabled={loading || !nextCursor} onClick={next}>
-        Next
+        Tiếp
       </Button>
     </div>
   );

@@ -40,16 +40,16 @@ const id = (value: string) => {
   return value;
 };
 const messages: Record<number, string> = {
-  400: 'Invalid request. Check the form and supported options.',
-  401: 'Authentication was rejected. Sign in again; ask the operator to verify adapter trust and clocks if it persists.',
-  403: 'The Management API denied this action for your verified role.',
-  404: 'The resource no longer exists or is not visible to your role.',
-  409: 'The operation conflicts with current state. Refresh and inspect before retrying.',
-  413: 'The request exceeds the supported size.',
-  429: 'The service is busy. Wait before deliberately retrying.',
-  502: 'The Management response could not be verified.',
-  503: 'A required service or trusted identity is unavailable. No insecure fallback is used.',
-  504: 'The request timed out. A mutation may have committed; inspect state before submitting another operation.',
+  400: 'Yêu cầu không hợp lệ. Vui lòng kiểm tra lại thông tin đã nhập.',
+  401: 'Phiên đăng nhập không hợp lệ hoặc đã hết hạn. Vui lòng đăng nhập lại.',
+  403: 'Tài khoản của bạn không có quyền thực hiện thao tác này.',
+  404: 'Tài nguyên không tồn tại hoặc không thuộc quyền truy cập của bạn.',
+  409: 'Thao tác xung đột với trạng thái hiện tại. Vui lòng làm mới trang trước khi thử lại.',
+  413: 'Dữ liệu gửi lên vượt quá kích thước cho phép.',
+  429: 'Hệ thống đang bận. Vui lòng đợi một lát rồi thử lại.',
+  502: 'Không thể xác minh phản hồi từ máy chủ.',
+  503: 'Dịch vụ tạm thời không khả dụng. Vui lòng thử lại sau.',
+  504: 'Hết thời gian chờ phản hồi. Hãy kiểm tra lại trạng thái trước khi thực hiện lại thao tác.',
 };
 export class ApiError extends Error {
   constructor(
@@ -57,14 +57,14 @@ export class ApiError extends Error {
     readonly code: string,
     readonly requestId?: string
   ) {
-    super(messages[status] ?? 'The request failed. Its result may be uncertain; refresh state before a new mutation.');
+    super(messages[status] ?? 'Yêu cầu chưa thành công. Vui lòng làm mới trạng thái trước khi thử lại.');
     this.name = 'ApiError';
   }
 }
 export const errorMessage = (error: unknown): string =>
   error instanceof ApiError
-    ? `${error.message}${error.requestId ? ` Request ID: ${error.requestId}` : ''}`
-    : 'The request could not be completed. Check connectivity and inspect state before retrying a mutation.';
+    ? `${error.message}${error.requestId ? ` (Mã yêu cầu: ${error.requestId})` : ''}`
+    : 'Không thể hoàn tất yêu cầu. Vui lòng kiểm tra kết nối mạng và thử lại.';
 const query = (filters: Filters = {}) => {
   const values = new URLSearchParams();
   Object.entries(filters).forEach(([key, value]) => {

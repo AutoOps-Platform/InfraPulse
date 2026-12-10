@@ -27,10 +27,10 @@ const vmRoot = '/grafana/a/infrapulse-infrapulse-app/vms';
 test('plugin offers default VM menu, SSL Certificates, AIOps Incidents, and SaSa AI Assistant to Viewers', () => {
   const pages = manifest.includes.filter(({ addToNav, type }) => type === 'page' && addToNav);
   assert.deepEqual(pages.map(({ name, path, defaultNav, role }) => [name, path, defaultNav, role]), [
-    ['VMs', '/a/infrapulse-infrapulse-app/vms', true, 'Viewer'],
-    ['SSL Certificates', '/a/infrapulse-infrapulse-app/ssl', false, 'Viewer'],
-    ['AIOps Incidents', '/a/infrapulse-infrapulse-app/incidents', false, 'Viewer'],
-    ['SaSa AI Assistant', '/a/infrapulse-infrapulse-app/assistant', false, 'Viewer'],
+    ['Máy chủ', '/a/infrapulse-infrapulse-app/vms', true, 'Viewer'],
+    ['Chứng chỉ SSL', '/a/infrapulse-infrapulse-app/ssl', false, 'Viewer'],
+    ['Sự cố AIOps', '/a/infrapulse-infrapulse-app/incidents', false, 'Viewer'],
+    ['Trợ lý SaSa AI', '/a/infrapulse-infrapulse-app/assistant', false, 'Viewer'],
   ]);
 });
 
@@ -89,14 +89,14 @@ test('SaSa AI Assistant client types, UI panel, dedicated page, and AIOpsInciden
   assert.match(clientTs, /aiopsPredictiveScan:\s*\([^)]*\)\s*=>\s*\r?\n?\s*request<PredictiveScanResponse>\('api\/v1\/aiops\/predictive\/scan',\s*'POST'/);
   assert.match(clientTs, /aiopsRunbooks:\s*\([^)]*\)\s*=>\s*\r?\n?\s*request<RunbookCatalogResponse>\('api\/v1\/aiops\/runbooks',\s*'GET'/);
 
-  assert.match(panelTsx, /SaSa AI Assistant/);
-  assert.match(panelTsx, /Dự báo \(Predictive\)/);
-  assert.match(panelTsx, /Runbooks/);
+  assert.match(panelTsx, /Trợ lý SaSa AI/);
+  assert.match(panelTsx, /Dự báo/);
+  assert.match(panelTsx, /Sổ tay xử lý/);
   assert.match(panelTsx, /VM nào đang tốn RAM nhất 24h qua\?/);
   assert.match(panelTsx, /Container nào restart nhiều nhất tuần này\?/);
   assert.match(panelTsx, /Chứng chỉ SSL nào sắp hết hạn\?/);
   assert.match(panelTsx, /Hướng dẫn xử lý Container OOMKilled\?/);
-  assert.match(panelTsx, /Quét dự báo 24h \(Predictive Scan\)/);
+  assert.match(panelTsx, /Quét dự báo 24 giờ/);
   assert.match(panelTsx, /api\.aiopsChat/);
   assert.match(panelTsx, /api\.aiopsPredictiveScan/);
   assert.match(panelTsx, /api\.aiopsRunbooks/);
@@ -108,6 +108,6 @@ test('SaSa AI Assistant client types, UI panel, dedicated page, and AIOpsInciden
   assert.match(appTsx, /<Route\s+path="assistant"\s+element=\{<SaSaAssistant\s*\/>\}\s*\/>/);
   assert.match(assistantPageTsx, /<SaSaAssistantPanel\s+fullPage\s*\/>/);
   assert.match(incidentsTsx, /\/a\/infrapulse-infrapulse-app\/assistant/);
-  assert.match(incidentsTsx, /Phê duyệt \(Approve\)/);
-  assert.match(incidentsTsx, /Từ chối \(Reject\)/);
+  assert.match(incidentsTsx, /Phê duyệt/);
+  assert.match(incidentsTsx, /Từ chối/);
 });

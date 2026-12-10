@@ -274,7 +274,7 @@ function IncidentDetailModal({
     <Modal title={`${incident.alertName} — ${incident.targetId}`} isOpen onDismiss={onClose}>
       <div className={ui.detailMeta}>
         <div>
-          <div className={ui.subText}>Server / Target</div>
+          <div className={ui.subText}>Máy chủ / Đối tượng</div>
           <div className={ui.primaryText}>
             {incident.serverId} • {incident.domain.toUpperCase()}
           </div>
@@ -396,14 +396,14 @@ function IncidentDetailModal({
               disabled={busy}
               onClick={() => onDecide(incident, 'rejected')}
             >
-              Từ chối (Reject)
+              Từ chối
             </Button>
             <Button
               variant="primary"
               disabled={busy}
               onClick={() => onDecide(incident, 'approved')}
             >
-              Phê duyệt (Approve)
+              Phê duyệt
             </Button>
           </>
         )}
@@ -485,7 +485,7 @@ export default function AIOpsIncidents() {
         </p>
         <div className={ui.actions}>
           <LinkButton variant="primary" href={assistantHref}>
-            💬 Mở SaSa AI Assistant
+            💬 Mở Trợ lý SaSa AI
           </LinkButton>
           <LinkButton variant="secondary" icon="bell" href={alertingHref}>
             Quy tắc cảnh báo
@@ -578,8 +578,8 @@ export default function AIOpsIncidents() {
             </colgroup>
             <thead>
               <tr>
-                <th scope="col">Sự cố / Target</th>
-                <th scope="col">Miền</th>
+                <th scope="col">Sự cố / Đối tượng</th>
+                <th scope="col">Phạm vi</th>
                 <th scope="col">Mức độ</th>
                 <th scope="col">Phê duyệt</th>
                 <th scope="col">Phân tích AI</th>

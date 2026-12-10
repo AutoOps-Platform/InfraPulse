@@ -31,7 +31,7 @@ function LegacyMonitoring() {
 
 function ExternalDestination({ href }: { href: string }) {
   React.useEffect(() => { window.location.replace(href); }, [href]);
-  return <a href={href}>Continue to dashboard</a>;
+  return <a href={href}>Tiếp tục tới bảng điều khiển</a>;
 }
 
 export default function App() {

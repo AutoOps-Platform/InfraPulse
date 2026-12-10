@@ -27,7 +27,7 @@ test('Grafana image build is independent of dashboard release inputs', () => {
 
 test('current onboarding keeps bootstrap execution local and deliberate', () => {
   const install = readFileSync(new URL('../src/pages/Install.tsx', import.meta.url), 'utf8');
-  assert.match(install, /Download one-time bootstrap file/);
-  assert.match(install, /Run the saved file only on this intended/);
+  assert.match(install, /Tải tệp cài đặt dùng một lần/);
+  assert.match(install, /Chỉ chạy tệp đã lưu trên đúng máy chủ/);
   assert.doesNotMatch(install, /install\.sh --management-url|ProvisioningPreview/);
 });

@@ -100,12 +100,12 @@ export function VmOnboarding({ server, refreshInventory }: { server?: AwsServer;
         const link = await api.createBootstrapLink(server.id, intent, abort.signal);
         if (!mounted.current) return;
         setBootstrapLink(link);
-        setNotice('One-time install command created (valid for 30 minutes). Run it on the target host; this link can only be used once.');
+        setNotice('Đã tạo lệnh cài đặt dùng một lần (hiệu lực 30 phút). Hãy chạy trên máy chủ đích; liên kết chỉ dùng được một lần.');
         await status.refresh();
       } else if (kind === 'download') {
         await downloadBootstrap(server.id, intent, abort.signal);
         if (!mounted.current) return;
-        setNotice('Browser download requested. Saving and local execution are not observed by this page. No attachment replay is available.');
+        setNotice('Đã tải xuống tệp cài đặt dùng một lần. Hãy sao chép và chạy trực tiếp trên máy chủ đích.');
         await status.refresh();
       } else {
         const result = kind === 'decommission'
@@ -115,14 +115,14 @@ export function VmOnboarding({ server, refreshInventory }: { server?: AwsServer;
         status.accept(result);
         setBootstrapLink(undefined);
         setNotice(kind === 'regenerate-unused'
-          ? 'Recovery result recorded. Only Pending / AwaitingBootstrap permits a NEW deliberate bootstrap action below; no download starts automatically. The backend requires the same recovery actor and current generation.'
+          ? 'Đã ghi nhận yêu cầu tạo lại mã kích hoạt. Khi trạng thái chuyển sang Chờ cài đặt, bạn có thể tạo lại lệnh hoặc tải tệp mới.'
           : kind === 'decommission'
-            ? 'Decommission intent accepted, not a cleanup or Retired receipt. Inspect persisted progress.'
-            : 'Configuration retry accepted for the registered node; no activation was regenerated.');
+            ? 'Đã tiếp nhận yêu cầu gỡ cài đặt. Vui lòng theo dõi tiến độ bên trên cho tới khi hoàn tất.'
+            : 'Đã gửi yêu cầu chạy lại cấu hình giám sát cho máy chủ đang kết nối.');
       }
       if (mounted.current) { lock.current = undefined; setConfirmDecommission(false); }
     } catch (error: unknown) {
-      if (mounted.current) setFailure(`Outcome unknown; this intent will not be replayed. ${errorMessage(error)} Read persisted progress before a NEW deliberate recovery operation. A lost bootstrap cannot be retrieved.`);
+      if (mounted.current) setFailure(`Chưa xác định được kết quả thao tác. ${errorMessage(error)} Hãy bấm Làm mới tiến độ trước khi thực hiện lại.`);
       // Keep the intent fence after every failure; only an explicit successful
       // GET inspection permits a new action. Same-generation bootstrap stays spent.
     } finally {
@@ -149,45 +149,45 @@ export function VmOnboarding({ server, refreshInventory }: { server?: AwsServer;
   if (!server) return null;
   const metrics = coherent ? buildDashboardUrl(server) : undefined;
   return <>
-    <h2>Onboarding</h2>
-    {!admin && <p>Read-only. A Management Admin can issue bootstrap commands and request recovery.</p>}
-    <Button variant="secondary" disabled={pending || status.reading} onClick={() => { void inspect(); }}>Refresh progress</Button>
+    <h2>Cài đặt &amp; Kết nối giám sát</h2>
+    {!admin && <p>Chế độ chỉ xem. Chỉ Quản trị viên mới có thể tạo lệnh cài đặt hoặc khôi phục kết nối.</p>}
+    <Button variant="secondary" disabled={pending || status.reading} onClick={() => { void inspect(); }}>Làm mới tiến độ</Button>
     <p>{status.pollState}</p>
-    {status.reading && <p>Reading persisted progress…</p>}
-    {status.error && <Alert severity="error" title="Progress unavailable — metrics Unknown">{status.error}</Alert>}
+    {status.reading && <p>Đang tải trạng thái cài đặt…</p>}
+    {status.error && <Alert severity="error" title="Không thể tải tiến độ — dữ liệu chưa xác định">{status.error}</Alert>}
     {p && <OnboardingStatus progress={p} configuration={coherent ? server.configuration : undefined} unavailable={Boolean(status.error)} />}
-    {p && !status.error && !coherent && <p>Configuration and monitoring links are unavailable until the current inventory receipt agrees.</p>}
-    {metrics && <LinkButton href={metrics}>Open metrics</LinkButton>}
+    {p && !status.error && !coherent && <p>Liên kết biểu đồ giám sát sẽ hiển thị sau khi thông tin máy chủ được đồng bộ.</p>}
+    {metrics && <LinkButton href={metrics}>Mở biểu đồ giám sát</LinkButton>}
     {coherent && server.alertRuleUids.length > 0 && <details>
-      <summary>Alert rules for the current receipt</summary>
-      {server.alertRuleUids.map(uid => <LinkButton key={uid} variant="secondary" href={buildRuleUrl(uid)}>Rule {uid}</LinkButton>)}
+      <summary>Quy tắc cảnh báo đang áp dụng</summary>
+      {server.alertRuleUids.map(uid => <LinkButton key={uid} variant="secondary" href={buildRuleUrl(uid)}>Quy tắc {uid}</LinkButton>)}
     </details>}
     {admin && !server.archived_at && <>
       <div className={s.row}>
-        <Button disabled={blocked || !canDownload} onClick={() => { void execute('bootstrap-link'); }}>{pending ? 'Operation in progress…' : 'Get 1-line install command (30m)'}</Button>
-        <Button variant="secondary" disabled={blocked || !canDownload} onClick={() => { void execute('download'); }}>{pending ? 'Operation in progress…' : 'Download one-time bootstrap file'}</Button>
+        <Button disabled={blocked || !canDownload} onClick={() => { void execute('bootstrap-link'); }}>{pending ? 'Đang xử lý…' : 'Tạo lệnh cài đặt 1 dòng (30 phút)'}</Button>
+        <Button variant="secondary" disabled={blocked || !canDownload} onClick={() => { void execute('download'); }}>{pending ? 'Đang xử lý…' : 'Tải tệp cài đặt dùng một lần'}</Button>
       </div>
-      <p>Keep the command and file private. Run the saved file only on this intended {server.os} host, as {server.os === 'linux' ? 'root (or sudo)' : 'Administrator in elevated PowerShell under local execution policy'}. Do not share its activation values or clear lifecycle markers to re-register. Remove the file after use.</p>
+      <p>Giữ kín lệnh và tệp cài đặt. Chỉ chạy tệp đã lưu trên đúng máy chủ {server.os} này với quyền {server.os === 'linux' ? 'root (hoặc sudo)' : 'Administrator trong PowerShell'}. Không chia sẻ mã kích hoạt và hãy xóa tệp sau khi cài đặt xong.</p>
     </>}
-    {visibleLink && <Alert severity="info" title={`One-time install command (link expires ${time(visibleLink.expiresAt)})`}>
-      <p>Copy and run this command on the target {visibleLink.platform} host. The temporary download link expires automatically after 30 minutes.</p>
+    {visibleLink && <Alert severity="info" title={`Lệnh cài đặt dùng một lần (hết hạn lúc ${time(visibleLink.expiresAt)})`}>
+      <p>Sao chép và chạy lệnh sau trên máy chủ {visibleLink.platform} mục tiêu. Liên kết tạm thời sẽ tự động hết hạn sau 30 phút.</p>
       <pre className={s.code}>{visibleLink.command}</pre>
       <div className={s.row}>
-        <Button size="sm" onClick={() => { void copyCommand(); }}>{copied ? 'Copied!' : 'Copy command'}</Button>
-        <Button size="sm" variant="secondary" onClick={() => { setBootstrapLink(undefined); setCopied(false); }}>Hide command</Button>
+        <Button size="sm" onClick={() => { void copyCommand(); }}>{copied ? 'Đã sao chép!' : 'Sao chép lệnh'}</Button>
+        <Button size="sm" variant="secondary" onClick={() => { setBootstrapLink(undefined); setCopied(false); }}>Ẩn lệnh</Button>
       </div>
     </Alert>}
-    {p?.stage === 'AwaitingBootstrap' && p.attemptId && <p>This is a prepared unused-activation recovery. The Admin who requested recovery must use a new deliberate bootstrap click for this current generation.</p>}
+    {p?.stage === 'AwaitingBootstrap' && p.attemptId && <p>Đã chuẩn bị xong phiên bản cài đặt mới. Quản trị viên vừa yêu cầu khôi phục có thể tạo lệnh hoặc tải tệp cài đặt mới ở trên.</p>}
     {admin && !server.archived_at && <details>
-      <summary>Advanced recovery</summary>
-      <p>Recovery cannot reuse a registered activation. Retry configuration for an Active node. A cleanup request is not proof of completion.</p>
-      <Button variant="secondary" disabled={blocked || !canRegenerate} onClick={() => { void execute('regenerate-unused'); }}>Request unused-activation recovery</Button>{' '}
-      <Button variant="secondary" disabled={blocked || !canRetryConfig} onClick={() => { void execute('retry-config'); }}>Retry configuration of registered node</Button>
-      <p><Checkbox label="I intend asynchronous decommission (or explicit CleanupRequired retry); this does not assert cleanup completion" checked={confirmDecommission} disabled={blocked || !canDecommission} onChange={(event) => setConfirmDecommission(event.currentTarget.checked)} /></p>
-      <Button variant="destructive" disabled={blocked || !canDecommission || !confirmDecommission} onClick={() => { void execute('decommission'); }}>Request decommission / cleanup retry</Button>
+      <summary>Khôi phục &amp; Gỡ cài đặt nâng cao</summary>
+      <p>Không thể tái sử dụng mã kích hoạt đã đăng ký. Bạn có thể chạy lại cấu hình cho máy chủ đang kết nối hoặc yêu cầu gỡ cài đặt.</p>
+      <Button variant="secondary" disabled={blocked || !canRegenerate} onClick={() => { void execute('regenerate-unused'); }}>Tạo lại mã kích hoạt chưa dùng</Button>{' '}
+      <Button variant="secondary" disabled={blocked || !canRetryConfig} onClick={() => { void execute('retry-config'); }}>Chạy lại cấu hình giám sát</Button>
+      <p><Checkbox label="Tôi xác nhận muốn ngắt kết nối và gỡ cài đặt tác nhân giám sát trên máy chủ này" checked={confirmDecommission} disabled={blocked || !canDecommission} onChange={(event) => setConfirmDecommission(event.currentTarget.checked)} /></p>
+      <Button variant="destructive" disabled={blocked || !canDecommission || !confirmDecommission} onClick={() => { void execute('decommission'); }}>Yêu cầu gỡ cài đặt</Button>
     </details>}
-    {failure && <Alert severity="warning" title="Mutation result uncertain — inspect, do not replay">{failure}</Alert>}
-    {notice && <Alert severity="info" title="Operation receipt">{notice}</Alert>}
-    <p>Setup progress, agent registration, configuration status, and live monitoring metrics are tracked independently.</p>
+    {failure && <Alert severity="warning" title="Chưa xác nhận được kết quả — vui lòng kiểm tra lại">{failure}</Alert>}
+    {notice && <Alert severity="info" title="Thông báo thao tác">{notice}</Alert>}
+    <p>Tiến độ cài đặt, trạng thái kết nối tác nhân, kết quả cấu hình và dữ liệu giám sát trực tiếp được theo dõi độc lập.</p>
   </>;
 }

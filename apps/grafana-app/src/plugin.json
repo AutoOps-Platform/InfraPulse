@@ -7,7 +7,7 @@
   "executable": "gpx_infrapulse",
   "autoEnabled": false,
   "info": {
-    "description": "Multi-server monitoring, SSL certificate tracking, incident management, and AI operations assistant",
+    "description": "Giám sát đa máy chủ, theo dõi chứng chỉ SSL, quản lý sự cố và trợ lý AI vận hành hệ thống",
     "author": { "name": "InfraPulse" },
     "keywords": ["infrapulse", "aws", "infrastructure", "management"],
     "logos": { "small": "img/logo.svg", "large": "img/logo.svg" },
@@ -20,7 +20,7 @@
   "includes": [
     {
       "type": "page",
-      "name": "VMs",
+      "name": "Máy chủ",
       "path": "/a/infrapulse-infrapulse-app/vms",
       "addToNav": true,
       "defaultNav": true,
@@ -28,7 +28,7 @@
     },
     {
       "type": "page",
-      "name": "SSL Certificates",
+      "name": "Chứng chỉ SSL",
       "path": "/a/infrapulse-infrapulse-app/ssl",
       "addToNav": true,
       "defaultNav": false,
@@ -36,7 +36,7 @@
     },
     {
       "type": "page",
-      "name": "AIOps Incidents",
+      "name": "Sự cố AIOps",
       "path": "/a/infrapulse-infrapulse-app/incidents",
       "addToNav": true,
       "defaultNav": false,
@@ -44,7 +44,7 @@
     },
     {
       "type": "page",
-      "name": "SaSa AI Assistant",
+      "name": "Trợ lý SaSa AI",
       "path": "/a/infrapulse-infrapulse-app/assistant",
       "addToNav": true,
       "defaultNav": false,
