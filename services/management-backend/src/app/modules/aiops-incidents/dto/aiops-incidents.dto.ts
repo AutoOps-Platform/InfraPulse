@@ -235,6 +235,86 @@ export class AiopsPredictiveScanRequestDto {
   notify_telegram?: boolean;
 }
 
+export const AIOPS_BOT_LANGUAGES = ['vi', 'en'] as const;
+export const AIOPS_PROVIDERS = ['deepseek', 'gemini'] as const;
+
+export class UpdateAiopsSettingsDto {
+  @ApiPropertyOptional({ maxLength: 128 })
+  @IsOptional()
+  @IsString()
+  @Length(0, 128)
+  telegramAdminChatId?: string;
+
+  @ApiPropertyOptional({ enum: AIOPS_BOT_LANGUAGES })
+  @IsOptional()
+  @IsString()
+  @IsIn(AIOPS_BOT_LANGUAGES)
+  botLanguage?: 'vi' | 'en';
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsBoolean()
+  telegramNotificationsEnabled?: boolean;
+
+  @ApiPropertyOptional({ minimum: 60, maximum: 604800 })
+  @IsOptional()
+  @IsInt()
+  @Min(60)
+  @Max(604800)
+  telegramApprovalTtlSeconds?: number;
+
+  @ApiPropertyOptional({ enum: AIOPS_PROVIDERS })
+  @IsOptional()
+  @IsString()
+  @IsIn(AIOPS_PROVIDERS)
+  defaultProvider?: 'deepseek' | 'gemini';
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsBoolean()
+  enableProviderFallback?: boolean;
+
+  @ApiPropertyOptional({ maxLength: 64 })
+  @IsOptional()
+  @IsString()
+  @Length(2, 64)
+  deepseekModel?: string;
+
+  @ApiPropertyOptional({ maxLength: 64 })
+  @IsOptional()
+  @IsString()
+  @Length(2, 64)
+  deepseekReasoningModel?: string;
+
+  @ApiPropertyOptional({ maxLength: 64 })
+  @IsOptional()
+  @IsString()
+  @Length(2, 64)
+  geminiModel?: string;
+
+  @ApiPropertyOptional({ minimum: 0, maximum: 86400 })
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(86400)
+  dedupCooldownSeconds?: number;
+
+  @ApiPropertyOptional({ minimum: 0, maximum: 86400 })
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(86400)
+  cacheTtlSeconds?: number;
+}
+
+export class TestAiopsTelegramDto {
+  @ApiPropertyOptional({ maxLength: 500 })
+  @IsOptional()
+  @IsString()
+  @Length(0, 500)
+  message?: string;
+}
+
 export class AiopsIncidentDto {
   @ApiProperty({ format: 'uuid' }) readonly id!: string;
   @ApiProperty() readonly fingerprint!: string;

@@ -1,7 +1,13 @@
 import { randomUUID } from 'node:crypto';
-import { Injectable, ServiceUnavailableException } from '@nestjs/common';
+import { Inject, Injectable, Optional, ServiceUnavailableException } from '@nestjs/common';
 import { resolveAiopsUpstreamConfig } from '../../../../config/app.config.js';
 import type { Prisma } from '../../../../generated/prisma/client.js';
+import {
+  AIOPS_SETTINGS_SSM_PORT,
+  createAiopsSettingsSsmAdapter,
+  type AiopsRuntimeSettingsState,
+  type AiopsSettingsSsmPort,
+} from '../../../../integrations/aws/aiops-settings-ssm.adapter.js';
 import { ApiError } from '../../../common/errors.js';
 import { inventoryId } from '../../../common/pagination.js';
 import { PrismaService, throwDatabaseError } from '../../../prisma/prisma.service.js';
@@ -10,9 +16,11 @@ import type { UserPrincipal } from '../../auth/guards/auth.guard.js';
 import {
   AIOPS_ALERT_STATUSES,
   AIOPS_APPROVAL_STATUSES,
+  AIOPS_BOT_LANGUAGES,
   AIOPS_CHAT_LANGUAGES,
   AIOPS_CHAT_ROLES,
   AIOPS_DOMAINS,
+  AIOPS_PROVIDERS,
   AIOPS_SEVERITIES,
   aiopsIncidentDto,
   type AiopsChatRequestDto,
@@ -21,6 +29,8 @@ import {
   type RecordAiopsIncidentDto,
   type RecordApprovalDecisionDto,
   type ResolveAiopsIncidentDto,
+  type TestAiopsTelegramDto,
+  type UpdateAiopsSettingsDto,
 } from '../dto/aiops-incidents.dto.js';
 import { AiopsIncidentsRepository } from '../repositories/aiops-incidents.repository.js';
 
@@ -28,6 +38,24 @@ const AIOPS_PROXY_TIMEOUT_MS = 65_000;
 const AIOPS_CHAT_MAX_MESSAGE_LENGTH = 2000;
 const AIOPS_CHAT_MAX_HISTORY_TURNS = 10;
 const AIOPS_CHAT_MAX_TURN_LENGTH = 4000;
+const AIOPS_SETTINGS_AUDIT_RESOURCE_ID = '00000000-0000-4000-8000-00000000a105';
+const MODEL_SLUG_RE = /^[A-Za-z0-9._:/-]{2,64}$/;
+const TELEGRAM_CHAT_ID_RE = /^-?\d+$/;
+
+export interface AiopsSettingsResponse extends AiopsRuntimeSettingsState {
+  ssmBacked: boolean;
+  ssmPersisted?: boolean;
+  hotReloaded?: boolean;
+  updatedParameters?: string[];
+  ssmParameters: {
+    telegramChatIdParam: string;
+    runtimeSettingsParam: string;
+  };
+  botTokenConfigured: boolean;
+  deepseekKeyConfigured: boolean;
+  geminiKeyConfigured: boolean;
+  telegramPollingActive: boolean;
+}
 
 export interface AiopsIncidentListResponse {
   items: AiopsIncidentDto[];
@@ -52,11 +80,16 @@ const ALLOWED_LIST_FILTERS = new Set([
 
 @Injectable()
 export class AiopsIncidentsService {
+  private readonly ssmSettings: AiopsSettingsSsmPort;
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly repo: AiopsIncidentsRepository,
     private readonly audit: AuditService,
-  ) {}
+    @Optional() @Inject(AIOPS_SETTINGS_SSM_PORT) ssmSettings?: AiopsSettingsSsmPort,
+  ) {
+    this.ssmSettings = ssmSettings ?? createAiopsSettingsSsmAdapter(process.env);
+  }
 
   async list(query: Record<string, unknown>): Promise<AiopsIncidentListResponse> {
     for (const key of Object.keys(query)) {
@@ -365,9 +398,318 @@ export class AiopsIncidentsService {
     return this.proxyAiops('/api/v1/runbooks', 'GET');
   }
 
+  async getSettings(): Promise<AiopsSettingsResponse> {
+    const rawUpstream = (await this.proxyAiops('/api/v1/settings/runtime', 'GET')) as Record<
+      string,
+      unknown
+    >;
+    const upstream = this.parseUpstreamSettings(rawUpstream);
+
+    let ssmValues: Partial<AiopsRuntimeSettingsState> = {};
+    if (this.ssmSettings.isConfigured()) {
+      try {
+        ssmValues = await this.ssmSettings.readSettings();
+      } catch {
+        throw new ServiceUnavailableException(
+          'Failed to read AIOps settings from AWS SSM Parameter Store.',
+        );
+      }
+    }
+
+    const merged: AiopsRuntimeSettingsState = {
+      ...upstream.state,
+      ...ssmValues,
+    };
+
+    const params = this.ssmSettings.getParameterNames();
+    return {
+      ...merged,
+      ssmBacked: this.ssmSettings.isConfigured(),
+      ssmParameters: {
+        telegramChatIdParam: params.telegramChatIdParam || upstream.ssmTelegramChatIdParam,
+        runtimeSettingsParam: params.runtimeSettingsParam || upstream.ssmRuntimeSettingsParam,
+      },
+      botTokenConfigured: upstream.botTokenConfigured,
+      deepseekKeyConfigured: upstream.deepseekKeyConfigured,
+      geminiKeyConfigured: upstream.geminiKeyConfigured,
+      telegramPollingActive: upstream.telegramPollingActive,
+    };
+  }
+
+  async updateSettings(
+    input: UpdateAiopsSettingsDto,
+    actor: UserPrincipal,
+    requestId: string,
+  ): Promise<AiopsSettingsResponse> {
+    if (!input || typeof input !== 'object') {
+      throw new ApiError('invalid_request');
+    }
+
+    const validatedPatch = this.validateSettingsUpdate(input);
+    const current = await this.getSettings();
+    const nextState: AiopsRuntimeSettingsState = {
+      telegramAdminChatId: validatedPatch.telegramAdminChatId ?? current.telegramAdminChatId,
+      botLanguage: validatedPatch.botLanguage ?? current.botLanguage,
+      telegramNotificationsEnabled:
+        validatedPatch.telegramNotificationsEnabled ?? current.telegramNotificationsEnabled,
+      telegramApprovalTtlSeconds:
+        validatedPatch.telegramApprovalTtlSeconds ?? current.telegramApprovalTtlSeconds,
+      defaultProvider: validatedPatch.defaultProvider ?? current.defaultProvider,
+      enableProviderFallback:
+        validatedPatch.enableProviderFallback ?? current.enableProviderFallback,
+      deepseekModel: validatedPatch.deepseekModel ?? current.deepseekModel,
+      deepseekReasoningModel:
+        validatedPatch.deepseekReasoningModel ?? current.deepseekReasoningModel,
+      geminiModel: validatedPatch.geminiModel ?? current.geminiModel,
+      dedupCooldownSeconds: validatedPatch.dedupCooldownSeconds ?? current.dedupCooldownSeconds,
+      cacheTtlSeconds: validatedPatch.cacheTtlSeconds ?? current.cacheTtlSeconds,
+    };
+
+    let ssmResult = { ssmPersisted: false, updatedParameters: [] as string[] };
+    if (this.ssmSettings.isConfigured()) {
+      try {
+        ssmResult = await this.ssmSettings.writeSettings(nextState);
+      } catch {
+        throw new ServiceUnavailableException(
+          'Failed to persist AIOps settings to AWS SSM Parameter Store.',
+        );
+      }
+    }
+
+    const upstreamRaw = (await this.proxyAiops('/api/v1/settings/runtime', 'PUT', {
+      telegram_admin_chat_id: nextState.telegramAdminChatId,
+      bot_language: nextState.botLanguage,
+      telegram_notifications_enabled: nextState.telegramNotificationsEnabled,
+      telegram_approval_ttl_seconds: nextState.telegramApprovalTtlSeconds,
+      default_provider: nextState.defaultProvider,
+      enable_provider_fallback: nextState.enableProviderFallback,
+      deepseek_model: nextState.deepseekModel,
+      deepseek_reasoning_model: nextState.deepseekReasoningModel,
+      gemini_model: nextState.geminiModel,
+      dedup_cooldown_seconds: nextState.dedupCooldownSeconds,
+      cache_ttl_seconds: nextState.cacheTtlSeconds,
+    })) as Record<string, unknown>;
+    const reloaded = this.parseUpstreamSettings(upstreamRaw);
+
+    const chatIdCount = nextState.telegramAdminChatId
+      ? nextState.telegramAdminChatId.split(',').filter((v) => v.trim().length > 0).length
+      : 0;
+    await this.prisma
+      .$transaction(async (tx) => {
+        await this.audit.append(tx, {
+          actor,
+          operation: 'update',
+          target: { type: 'aiops_settings', id: AIOPS_SETTINGS_AUDIT_RESOURCE_ID },
+          outcome: 'success',
+          request_id: requestId,
+          delta: {
+            bot_language: nextState.botLanguage,
+            telegram_notifications_enabled: nextState.telegramNotificationsEnabled,
+            telegram_approval_ttl_seconds: nextState.telegramApprovalTtlSeconds,
+            telegram_chat_id_count: chatIdCount,
+            default_provider: nextState.defaultProvider,
+            enable_provider_fallback: nextState.enableProviderFallback,
+            deepseek_model: nextState.deepseekModel,
+            deepseek_reasoning_model: nextState.deepseekReasoningModel,
+            gemini_model: nextState.geminiModel,
+            dedup_cooldown_seconds: nextState.dedupCooldownSeconds,
+            cache_ttl_seconds: nextState.cacheTtlSeconds,
+            ssm_persisted: ssmResult.ssmPersisted,
+          },
+        });
+      })
+      .catch(throwDatabaseError);
+
+    const params = this.ssmSettings.getParameterNames();
+    return {
+      ...reloaded.state,
+      ssmBacked: this.ssmSettings.isConfigured(),
+      ssmPersisted: ssmResult.ssmPersisted,
+      hotReloaded: true,
+      updatedParameters: ssmResult.updatedParameters,
+      ssmParameters: {
+        telegramChatIdParam: params.telegramChatIdParam || reloaded.ssmTelegramChatIdParam,
+        runtimeSettingsParam: params.runtimeSettingsParam || reloaded.ssmRuntimeSettingsParam,
+      },
+      botTokenConfigured: reloaded.botTokenConfigured,
+      deepseekKeyConfigured: reloaded.deepseekKeyConfigured,
+      geminiKeyConfigured: reloaded.geminiKeyConfigured,
+      telegramPollingActive: reloaded.telegramPollingActive,
+    };
+  }
+
+  async testTelegram(input: TestAiopsTelegramDto = {}): Promise<unknown> {
+    if (!input || typeof input !== 'object') {
+      throw new ApiError('invalid_request');
+    }
+    const payload: Record<string, unknown> = {};
+    if (input.message !== undefined) {
+      if (typeof input.message !== 'string' || input.message.length > 500) {
+        throw new ApiError('invalid_request');
+      }
+      const trimmed = input.message.trim();
+      if (trimmed) payload.message = trimmed;
+    }
+    return this.proxyAiops('/api/v1/settings/telegram/test', 'POST', payload);
+  }
+
+  private validateSettingsUpdate(
+    input: UpdateAiopsSettingsDto,
+  ): Partial<AiopsRuntimeSettingsState> {
+    const out: Partial<AiopsRuntimeSettingsState> = {};
+
+    if (input.telegramAdminChatId !== undefined) {
+      if (typeof input.telegramAdminChatId !== 'string' || input.telegramAdminChatId.length > 128) {
+        throw new ApiError('invalid_request');
+      }
+      const raw = input.telegramAdminChatId.trim();
+      if (raw === '') {
+        out.telegramAdminChatId = '';
+      } else {
+        const parts = raw
+          .split(',')
+          .map((item) => item.trim())
+          .filter(Boolean);
+        if (
+          parts.length === 0 ||
+          parts.length > 5 ||
+          parts.some((item) => !TELEGRAM_CHAT_ID_RE.test(item))
+        ) {
+          throw new ApiError('invalid_request');
+        }
+        out.telegramAdminChatId = [...new Set(parts)].join(',');
+      }
+    }
+
+    if (input.botLanguage !== undefined) {
+      if (
+        typeof input.botLanguage !== 'string' ||
+        !(AIOPS_BOT_LANGUAGES as readonly string[]).includes(input.botLanguage)
+      ) {
+        throw new ApiError('invalid_request');
+      }
+      out.botLanguage = input.botLanguage;
+    }
+
+    if (input.telegramNotificationsEnabled !== undefined) {
+      if (typeof input.telegramNotificationsEnabled !== 'boolean') {
+        throw new ApiError('invalid_request');
+      }
+      out.telegramNotificationsEnabled = input.telegramNotificationsEnabled;
+    }
+
+    if (input.telegramApprovalTtlSeconds !== undefined) {
+      if (
+        typeof input.telegramApprovalTtlSeconds !== 'number' ||
+        !Number.isInteger(input.telegramApprovalTtlSeconds) ||
+        input.telegramApprovalTtlSeconds < 60 ||
+        input.telegramApprovalTtlSeconds > 604800
+      ) {
+        throw new ApiError('invalid_request');
+      }
+      out.telegramApprovalTtlSeconds = input.telegramApprovalTtlSeconds;
+    }
+
+    if (input.defaultProvider !== undefined) {
+      if (
+        typeof input.defaultProvider !== 'string' ||
+        !(AIOPS_PROVIDERS as readonly string[]).includes(input.defaultProvider)
+      ) {
+        throw new ApiError('invalid_request');
+      }
+      out.defaultProvider = input.defaultProvider;
+    }
+
+    if (input.enableProviderFallback !== undefined) {
+      if (typeof input.enableProviderFallback !== 'boolean') {
+        throw new ApiError('invalid_request');
+      }
+      out.enableProviderFallback = input.enableProviderFallback;
+    }
+
+    for (const [key, field] of [
+      ['deepseekModel', 'deepseekModel'],
+      ['deepseekReasoningModel', 'deepseekReasoningModel'],
+      ['geminiModel', 'geminiModel'],
+    ] as const) {
+      const value = input[key];
+      if (value !== undefined) {
+        if (typeof value !== 'string' || !MODEL_SLUG_RE.test(value.trim())) {
+          throw new ApiError('invalid_request');
+        }
+        out[field] = value.trim();
+      }
+    }
+
+    for (const [key, field] of [
+      ['dedupCooldownSeconds', 'dedupCooldownSeconds'],
+      ['cacheTtlSeconds', 'cacheTtlSeconds'],
+    ] as const) {
+      const value = input[key];
+      if (value !== undefined) {
+        if (typeof value !== 'number' || !Number.isInteger(value) || value < 0 || value > 86400) {
+          throw new ApiError('invalid_request');
+        }
+        out[field] = value;
+      }
+    }
+
+    return out;
+  }
+
+  private parseUpstreamSettings(raw: Record<string, unknown>): {
+    state: AiopsRuntimeSettingsState;
+    botTokenConfigured: boolean;
+    deepseekKeyConfigured: boolean;
+    geminiKeyConfigured: boolean;
+    telegramPollingActive: boolean;
+    ssmTelegramChatIdParam: string;
+    ssmRuntimeSettingsParam: string;
+  } {
+    const botLang = raw.bot_language === 'en' ? 'en' : 'vi';
+    const provider = raw.default_provider === 'gemini' ? 'gemini' : 'deepseek';
+    return {
+      state: {
+        telegramAdminChatId:
+          typeof raw.telegram_admin_chat_id === 'string' ? raw.telegram_admin_chat_id.trim() : '',
+        botLanguage: botLang,
+        telegramNotificationsEnabled: raw.telegram_notifications_enabled !== false,
+        telegramApprovalTtlSeconds:
+          typeof raw.telegram_approval_ttl_seconds === 'number'
+            ? raw.telegram_approval_ttl_seconds
+            : 86400,
+        defaultProvider: provider,
+        enableProviderFallback: raw.enable_provider_fallback !== false,
+        deepseekModel:
+          typeof raw.deepseek_model === 'string' && raw.deepseek_model.trim()
+            ? raw.deepseek_model.trim()
+            : 'deepseek-chat',
+        deepseekReasoningModel:
+          typeof raw.deepseek_reasoning_model === 'string' && raw.deepseek_reasoning_model.trim()
+            ? raw.deepseek_reasoning_model.trim()
+            : 'deepseek-reasoner',
+        geminiModel:
+          typeof raw.gemini_model === 'string' && raw.gemini_model.trim()
+            ? raw.gemini_model.trim()
+            : 'gemini-2.5-flash',
+        dedupCooldownSeconds:
+          typeof raw.dedup_cooldown_seconds === 'number' ? raw.dedup_cooldown_seconds : 300,
+        cacheTtlSeconds: typeof raw.cache_ttl_seconds === 'number' ? raw.cache_ttl_seconds : 600,
+      },
+      botTokenConfigured: Boolean(raw.bot_token_configured),
+      deepseekKeyConfigured: Boolean(raw.deepseek_key_configured),
+      geminiKeyConfigured: Boolean(raw.gemini_key_configured),
+      telegramPollingActive: Boolean(raw.telegram_polling_active),
+      ssmTelegramChatIdParam:
+        typeof raw.ssm_telegram_chat_id_param === 'string' ? raw.ssm_telegram_chat_id_param : '',
+      ssmRuntimeSettingsParam:
+        typeof raw.ssm_runtime_settings_param === 'string' ? raw.ssm_runtime_settings_param : '',
+    };
+  }
+
   private async proxyAiops(
     path: string,
-    method: 'GET' | 'POST',
+    method: 'GET' | 'POST' | 'PUT',
     body?: Record<string, unknown>,
   ): Promise<unknown> {
     const { aiopsApiBaseUrl, aiopsInternalApiKey } = resolveAiopsUpstreamConfig();
@@ -380,7 +722,7 @@ export class AiopsIncidentsService {
     const headers: Record<string, string> = {
       Accept: 'application/json',
     };
-    if (method === 'POST') {
+    if (method === 'POST' || method === 'PUT') {
       headers['Content-Type'] = 'application/json';
     }
     if (aiopsInternalApiKey) {
@@ -397,7 +739,7 @@ export class AiopsIncidentsService {
       response = await fetch(`${aiopsApiBaseUrl}${path}`, {
         method,
         headers,
-        ...(method === 'POST' ? { body: JSON.stringify(body ?? {}) } : {}),
+        ...(method === 'POST' || method === 'PUT' ? { body: JSON.stringify(body ?? {}) } : {}),
         signal: controller.signal,
         redirect: 'error',
       });

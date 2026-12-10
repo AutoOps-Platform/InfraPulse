@@ -103,6 +103,119 @@ describe('AiopsIncidentsService', () => {
       resolved: 1,
     });
   });
+
+  it('persists Tab 1 + Tab 2 settings to AWS SSM, hot-reloads aiops-server, and appends audit log', async () => {
+    const prisma = { $transaction: vi.fn((fn: (tx: unknown) => unknown) => fn({})) };
+    const repo = {};
+    const audit = { append: vi.fn(async () => undefined) };
+    const ssmMock = {
+      isConfigured: vi.fn(() => true),
+      getParameterNames: vi.fn(() => ({
+        telegramChatIdParam: '/infrapulse/lab-20261118/aiops/telegram-admin-chat-id',
+        runtimeSettingsParam: '/infrapulse/lab-20261118/aiops/runtime-settings',
+      })),
+      readSettings: vi.fn(async () => ({ telegramAdminChatId: '6401531618', botLanguage: 'vi' as const })),
+      writeSettings: vi.fn(async () => ({
+        ssmPersisted: true,
+        updatedParameters: [
+          '/infrapulse/lab-20261118/aiops/telegram-admin-chat-id',
+          '/infrapulse/lab-20261118/aiops/runtime-settings',
+        ],
+      })),
+    };
+
+    const prevUrl = process.env.AIOPS_API_BASE_URL;
+    const prevKey = process.env.AIOPS_INTERNAL_API_KEY;
+    process.env.AIOPS_API_BASE_URL = 'http://127.0.0.1:8001';
+    process.env.AIOPS_INTERNAL_API_KEY = 'internal-test-key';
+
+    let currentUpstream = {
+      telegram_admin_chat_id: '6401531618',
+      bot_language: 'vi',
+      telegram_notifications_enabled: true,
+      telegram_approval_ttl_seconds: 86400,
+      default_provider: 'deepseek',
+      enable_provider_fallback: true,
+      deepseek_model: 'deepseek-chat',
+      deepseek_reasoning_model: 'deepseek-reasoner',
+      gemini_model: 'gemini-2.5-flash',
+      dedup_cooldown_seconds: 300,
+      cache_ttl_seconds: 600,
+      bot_token_configured: true,
+      deepseek_key_configured: true,
+      gemini_key_configured: false,
+      telegram_polling_active: true,
+      ssm_telegram_chat_id_param: '/infrapulse/lab-20261118/aiops/telegram-admin-chat-id',
+      ssm_runtime_settings_param: '/infrapulse/lab-20261118/aiops/runtime-settings',
+    };
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+      const target = String(url);
+      if (target.endsWith('/api/v1/settings/runtime') && init?.method === 'PUT') {
+        const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+        currentUpstream = { ...currentUpstream, ...body };
+        return new Response(JSON.stringify(currentUpstream), { status: 200 });
+      }
+      if (target.endsWith('/api/v1/settings/runtime')) {
+        return new Response(JSON.stringify(currentUpstream), { status: 200 });
+      }
+      if (target.endsWith('/api/v1/settings/telegram/test')) {
+        return new Response(JSON.stringify({ ok: true, sent_live: true, language: 'en' }), { status: 200 });
+      }
+      return new Response('not found', { status: 404 });
+    });
+
+    try {
+      const service = new AiopsIncidentsService(
+        prisma as never,
+        repo as never,
+        audit as never,
+        ssmMock,
+      );
+
+      const loaded = await service.getSettings();
+      expect(loaded.ssmBacked).toBe(true);
+      expect(loaded.telegramAdminChatId).toBe('6401531618');
+      expect(loaded.botLanguage).toBe('vi');
+
+      const updated = await service.updateSettings(
+        {
+          telegramAdminChatId: '6401531618, -1001234567890',
+          botLanguage: 'en',
+          telegramNotificationsEnabled: false,
+          defaultProvider: 'gemini',
+          dedupCooldownSeconds: 180,
+          cacheTtlSeconds: 900,
+        },
+        ADMIN_ACTOR,
+        '33333333-3333-4333-8333-333333333333',
+      );
+      expect(ssmMock.writeSettings).toHaveBeenCalledTimes(1);
+      expect(updated.ssmPersisted).toBe(true);
+      expect(updated.hotReloaded).toBe(true);
+      expect(updated.telegramAdminChatId).toBe('6401531618,-1001234567890');
+      expect(updated.botLanguage).toBe('en');
+      expect(updated.defaultProvider).toBe('gemini');
+      expect(audit.append).toHaveBeenCalledTimes(1);
+
+      await expect(
+        service.updateSettings(
+          { telegramAdminChatId: 'invalid-id' },
+          ADMIN_ACTOR,
+          '44444444-4444-4444-8444-444444444444',
+        ),
+      ).rejects.toMatchObject({ code: 'invalid_request' });
+
+      const tested = (await service.testTelegram({ message: 'ping' })) as Record<string, unknown>;
+      expect(tested.ok).toBe(true);
+    } finally {
+      fetchSpy.mockRestore();
+      if (prevUrl === undefined) delete process.env.AIOPS_API_BASE_URL;
+      else process.env.AIOPS_API_BASE_URL = prevUrl;
+      if (prevKey === undefined) delete process.env.AIOPS_INTERNAL_API_KEY;
+      else process.env.AIOPS_INTERNAL_API_KEY = prevKey;
+    }
+  });
 });
 
 describe('AuthenticationGuard internal AIOps service token', () => {

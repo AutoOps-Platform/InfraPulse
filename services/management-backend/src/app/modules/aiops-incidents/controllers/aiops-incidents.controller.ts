@@ -6,6 +6,7 @@ import {
   Param,
   Patch,
   Post,
+  Put,
   Query,
   Req,
 } from '@nestjs/common';
@@ -31,6 +32,8 @@ import {
   RecordAiopsIncidentDto,
   RecordApprovalDecisionDto,
   ResolveAiopsIncidentDto,
+  TestAiopsTelegramDto,
+  UpdateAiopsSettingsDto,
 } from '../dto/aiops-incidents.dto.js';
 import { AiopsIncidentsService } from '../services/aiops-incidents.service.js';
 
@@ -128,5 +131,35 @@ export class AiopsIncidentsController {
   @ApiOperation({ summary: 'List AIOps runbook catalog' })
   runbooks() {
     return this.service.listRunbooks();
+  }
+
+  @Get('settings')
+  @UserRoles('Admin')
+  @ApiOkResponse({ description: 'Read AIOps & Telegram runtime settings backed by AWS SSM.' })
+  @ApiOperation({ summary: 'Get AIOps runtime settings (Admin only)' })
+  getSettings() {
+    return this.service.getSettings();
+  }
+
+  @Put('settings')
+  @HttpCode(200)
+  @UserRoles('Admin')
+  @ApiOkResponse({ description: 'Persist AIOps & Telegram settings to AWS SSM and hot-reload.' })
+  @ApiOperation({ summary: 'Update AIOps runtime settings (Admin only)' })
+  updateSettings(
+    @Body() input: UpdateAiopsSettingsDto,
+    @CurrentUser() actor: UserPrincipal,
+    @Req() req: AuditRequest,
+  ) {
+    return this.service.updateSettings(input, actor, req.managementRequestId);
+  }
+
+  @Post('settings/telegram/test')
+  @HttpCode(200)
+  @UserRoles('Admin')
+  @ApiOkResponse({ description: 'Send a live connectivity test message to configured Telegram chat.' })
+  @ApiOperation({ summary: 'Test Telegram Bot notification delivery (Admin only)' })
+  testTelegram(@Body() input: TestAiopsTelegramDto) {
+    return this.service.testTelegram(input);
   }
 }

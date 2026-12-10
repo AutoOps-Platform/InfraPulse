@@ -60,6 +60,18 @@ const INVENTORY_DELTA_KEYS = new Set([
   'approval_status',
   'decided_by',
   'alert_status',
+  'bot_language',
+  'telegram_notifications_enabled',
+  'telegram_approval_ttl_seconds',
+  'telegram_chat_id_count',
+  'default_provider',
+  'enable_provider_fallback',
+  'deepseek_model',
+  'deepseek_reasoning_model',
+  'gemini_model',
+  'dedup_cooldown_seconds',
+  'cache_ttl_seconds',
+  'ssm_persisted',
 ]);
 
 const ALLOWED_RESOURCE_TYPES = [
@@ -72,6 +84,7 @@ const ALLOWED_RESOURCE_TYPES = [
   'onboarding',
   'ssl_target',
   'aiops_incident',
+  'aiops_settings',
 ] as const;
 
 const ALLOWED_OPERATIONS = [
