@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import time
 from typing import Any
 
@@ -13,6 +14,7 @@ from app.providers.base import (
     InferenceRequest,
     InferenceResponse,
     ProviderError,
+    ToolCallSpec,
 )
 
 
@@ -78,16 +80,29 @@ class GeminiProvider(BaseLLMProvider):
             model_override=model_override or request.model_override,
         )
 
-        payload: dict[str, Any] = {
-            "model": resolved_model,
-            "messages": [
+        raw_messages = (
+            request.messages
+            if request.messages is not None
+            else [
                 {"role": "system", "content": request.system_prompt},
                 {"role": "user", "content": request.user_prompt},
-            ],
+            ]
+        )
+        # Strip DeepSeek-specific fields (e.g., `reasoning_content`) before calling Gemini OpenAI endpoint
+        messages_payload = [
+            {k: v for k, v in msg.items() if k != "reasoning_content"}
+            for msg in raw_messages
+        ]
+        payload: dict[str, Any] = {
+            "model": resolved_model,
+            "messages": messages_payload,
             "temperature": request.temperature,
             "max_tokens": request.max_tokens,
         }
-        if request.response_json:
+        if request.tools:
+            payload["tools"] = request.tools
+            payload["tool_choice"] = request.tool_choice or "auto"
+        elif request.response_json:
             payload["response_format"] = {"type": "json_object"}
 
         started = time.perf_counter()
@@ -107,7 +122,40 @@ class GeminiProvider(BaseLLMProvider):
 
         try:
             data = response.json()
-            content = data["choices"][0]["message"]["content"]
+            first_choice = data["choices"][0]
+            message_obj = first_choice["message"]
+            raw_content = message_obj.get("content")
+            content = "" if raw_content is None else str(raw_content)
+            finish_reason = (
+                str(first_choice.get("finish_reason"))
+                if first_choice.get("finish_reason") is not None
+                else None
+            )
+            tool_calls: list[ToolCallSpec] = []
+            for idx, tc in enumerate(message_obj.get("tool_calls") or []):
+                if not isinstance(tc, dict):
+                    continue
+                fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
+                fn_name = str(fn.get("name") or "").strip()
+                if not fn_name:
+                    continue
+                raw_args = fn.get("arguments")
+                raw_args_str = raw_args if isinstance(raw_args, str) else json.dumps(raw_args or {})
+                parsed_args: dict[str, Any] = {}
+                try:
+                    loaded = json.loads(raw_args_str) if raw_args_str.strip() else {}
+                    if isinstance(loaded, dict):
+                        parsed_args = loaded
+                except (ValueError, TypeError):
+                    parsed_args = {}
+                tool_calls.append(
+                    ToolCallSpec(
+                        id=str(tc.get("id") or f"call_{idx + 1}"),
+                        name=fn_name,
+                        arguments=parsed_args,
+                        raw_arguments=raw_args_str,
+                    )
+                )
             usage = data.get("usage") or {}
         except (ValueError, KeyError, IndexError, TypeError) as exc:
             raise ProviderError("Gemini returned malformed completion payload.") from exc
@@ -116,7 +164,9 @@ class GeminiProvider(BaseLLMProvider):
             provider_name=self.provider_name,
             backend_mode="api",
             model_name=str(data.get("model") or resolved_model),
-            content=str(content),
+            content=content,
+            tool_calls=tool_calls,
+            finish_reason=finish_reason,
             prompt_tokens=int(usage.get("prompt_tokens") or 0),
             completion_tokens=int(usage.get("completion_tokens") or 0),
             latency_ms=latency_ms,

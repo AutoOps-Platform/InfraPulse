@@ -277,7 +277,10 @@ _FLEET_METRIC_SPECS: tuple[_FleetMetricSpec, ...] = (
     ),
     _FleetMetricSpec(
         metric_name="windows_memory_usage_pct",
-        promql="(1 - windows_memory_available_bytes / windows_cs_physical_memory_bytes) * 100",
+        promql=(
+            "(1 - (windows_memory_physical_free_bytes or windows_memory_available_bytes) "
+            "/ (windows_memory_physical_total_bytes or windows_cs_physical_memory_bytes)) * 100"
+        ),
         mode="exhaustion",
         threshold=95.0,
     ),

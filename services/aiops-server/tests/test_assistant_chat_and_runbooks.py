@@ -18,7 +18,13 @@ from app.approvals.telegram import ApprovalStatus, TelegramHITLService, parse_te
 from app.config import AIOpsSettings
 from app.main import create_app
 from app.predictive.monitor import PredictiveMonitor
-from app.providers.base import BaseLLMProvider, InferenceRequest, InferenceResponse, ProviderError
+from app.providers.base import (
+    BaseLLMProvider,
+    InferenceRequest,
+    InferenceResponse,
+    ProviderError,
+    ToolCallSpec,
+)
 from app.rag.runbook_rag import DEFAULT_RUNBOOKS_DIR, RunbookRAGPipeline
 from app.schemas.alert import AlertItem, AlertWebhookPayload
 from app.schemas.decision import ExecutionStrategy, JevDecisionResponse, PolicyDecision, SeverityTier
@@ -274,6 +280,7 @@ async def test_fleet_analytics_promql_validation_and_live_execution() -> None:
         "top_disk_vms",
         "top_container_restarts",
         "top_container_oom",
+        "running_containers",
         "expiring_ssl_certs",
     }
 
@@ -857,3 +864,234 @@ async def test_predictive_analyze_and_scan_with_telegram_early_warnings() -> Non
             assert len(sent_warnings) == len(s_body["warnings"])
             assert "🔮 [PREDICTIVE EARLY WARNING" in sent_warnings[0]["text"]
             assert "srv-prod-mem-01" in sent_warnings[0]["text"]
+
+
+# ---------------------------------------------------------------------------
+# 7. Native Agentic Tool-Calling Loop + New Read-Only Tools
+# ---------------------------------------------------------------------------
+
+
+class _ToolCallingStubLLM(BaseLLMProvider):
+    """Multi-turn stub LLM verifying native tool calls, `role=tool` results, and `reasoning_content`."""
+
+    def __init__(self) -> None:
+        self.requests: list[InferenceRequest] = []
+        self.tiers: list[str | None] = []
+
+    @property
+    def provider_name(self) -> str:
+        return "deepseek"
+
+    @property
+    def model_name(self) -> str:
+        return "deepseek-chat"
+
+    async def generate(
+        self,
+        request: InferenceRequest,
+        *,
+        model_tier: str | None = None,
+    ) -> InferenceResponse:
+        self.requests.append(request)
+        self.tiers.append(model_tier)
+        turn = len(self.requests)
+        model_used = "deepseek-reasoner" if model_tier == "reasoning" else "deepseek-chat"
+
+        if turn == 1:
+            assert request.tools and len(request.tools) >= 7
+            return InferenceResponse(
+                provider_name="deepseek",
+                backend_mode="api",
+                model_name=model_used,
+                content="",
+                reasoning_content=(
+                    "User asks for online VMs, running containers, and recent incidents. "
+                    "I will call list_servers, query_fleet_analytics(running_containers), and list_recent_incidents."
+                    if model_tier == "reasoning"
+                    else None
+                ),
+                tool_calls=[
+                    ToolCallSpec(
+                        id="call_srv_1",
+                        name="list_servers",
+                        arguments={"status_filter": "online"},
+                        raw_arguments='{"status_filter":"online"}',
+                    ),
+                    ToolCallSpec(
+                        id="call_ctr_2",
+                        name="query_fleet_analytics",
+                        arguments={"query_type": "running_containers", "top_k": 10},
+                        raw_arguments='{"query_type":"running_containers","top_k":10}',
+                    ),
+                    ToolCallSpec(
+                        id="call_inc_3",
+                        name="list_recent_incidents",
+                        arguments={"limit": 5},
+                        raw_arguments='{"limit":5}',
+                    ),
+                ],
+                finish_reason="tool_calls",
+                latency_ms=42.0,
+            )
+
+        # Turn 2: confirm all 3 tool outputs were appended as `role: "tool"`
+        assert request.messages is not None
+        tool_msgs = [m for m in request.messages if m.get("role") == "tool"]
+        assert len(tool_msgs) == 3
+        if model_tier == "reasoning":
+            assistant_msgs = [m for m in request.messages if m.get("role") == "assistant"]
+            assert assistant_msgs and assistant_msgs[-1].get("reasoning_content")
+
+        return InferenceResponse(
+            provider_name="deepseek",
+            backend_mode="api",
+            model_name=model_used,
+            content="Hiện có **1 VM online** là `vm` (`linux`), đang chạy container `nginx-proxy`, và có **1 sự cố** `VMHostDown` gần đây.",
+            reasoning_content="Verified all 3 tool outputs; composing concise grounded answer." if model_tier == "reasoning" else None,
+            finish_reason="stop",
+            latency_ms=38.0,
+        )
+
+    async def health_check(self) -> dict[str, object]:
+        return {"provider": "deepseek", "configured": True, "reachable": True}
+
+
+@pytest.mark.asyncio
+async def test_agentic_tool_calling_loop_list_servers_containers_and_incidents() -> None:
+    def combined_handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/api/v1/servers":
+            return httpx.Response(
+                200,
+                json={
+                    "items": [
+                        {
+                            "id": "11111111-1111-1111-1111-111111111111",
+                            "name": "vm",
+                            "platform": "linux",
+                            "managedNodeId": "mi-online-01",
+                            "monitoringHealth": "Fresh",
+                        },
+                        {
+                            "id": "22222222-2222-2222-2222-222222222222",
+                            "name": "vm2",
+                            "platform": "windows",
+                            "managedNodeId": "mi-offline-02",
+                            "monitoringHealth": "Offline",
+                        },
+                    ]
+                },
+            )
+        if path == "/api/v1/aiops/incidents":
+            return httpx.Response(
+                200,
+                json={
+                    "items": [
+                        {
+                            "id": "inc-1",
+                            "alertName": "VMHostDown",
+                            "domain": "vm",
+                            "targetId": "vm2",
+                            "serverId": "22222222-2222-2222-2222-222222222222",
+                            "severity": "critical",
+                            "alertStatus": "firing",
+                            "approvalStatus": "not_required",
+                            "summary": "Host vm2 stopped sending heartbeat.",
+                            "createdAt": "2026-12-08T12:00:00Z",
+                        }
+                    ],
+                    "summary": {"total": 1, "firing": 1, "resolved": 0},
+                },
+            )
+        if path.endswith("/api/v1/query"):
+            raw_qs = request.url.query.decode("utf-8") or request.content.decode("utf-8")
+            q = parse_qs(raw_qs).get("query", [""])[0]
+            if "infrapulse_container_running" in q:
+                return httpx.Response(
+                    200,
+                    json={
+                        "status": "success",
+                        "data": {
+                            "resultType": "vector",
+                            "result": [
+                                {
+                                    "metric": {
+                                        "server_id": "11111111-1111-1111-1111-111111111111",
+                                        "container": "nginx-proxy",
+                                    },
+                                    "value": [1710000000, "1"],
+                                }
+                            ],
+                        },
+                    },
+                )
+            if "timestamp(up)" in q:
+                return httpx.Response(
+                    200,
+                    json={
+                        "status": "success",
+                        "data": {
+                            "resultType": "vector",
+                            "result": [
+                                {
+                                    "metric": {
+                                        "server_id": "11111111-1111-1111-1111-111111111111",
+                                        "managed_node_id": "mi-online-01",
+                                        "platform": "linux",
+                                    },
+                                    "value": [1710000000, "1"],
+                                }
+                            ],
+                        },
+                    },
+                )
+        return httpx.Response(200, json={"status": "success", "data": {"resultType": "vector", "result": []}})
+
+    settings = _amp_settings(
+        AIOPS_INTERNAL_API_KEY=SecretStr(INTERNAL_API_KEY),
+        MANAGEMENT_API_BASE_URL="http://management.local:3001",
+        MANAGEMENT_API_TOKEN=SecretStr("mgmt-internal-token"),
+    )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(combined_handler)) as mock_http:
+        mcp = MCPToolRegistry(settings=settings, http_client=mock_http)
+
+        # Direct unit check of `list_servers` joining Management DB + AMP live heartbeat
+        inv = await mcp.list_servers(status_filter="all")
+        assert inv.success is True
+        assert inv.data["total"] == 2
+        assert inv.data["online_count"] == 1
+        assert inv.data["offline_count"] == 1
+
+        # End-to-end ReAct loop check with reasoning_mode=True
+        stub_llm = _ToolCallingStubLLM()
+        agent = SaSaAgent(settings, llm_provider=stub_llm, mcp_tools=mcp)
+        app = create_app(settings, sasa_agent=agent)
+
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://testserver",
+        ) as api:
+            resp = await api.post(
+                "/api/v1/assistant/chat",
+                headers={"X-AIOps-API-Key": INTERNAL_API_KEY},
+                json={
+                    "message": "Liệt kê các VM đang online, container đang chạy và sự cố gần đây",
+                    "reasoning_mode": True,
+                },
+            )
+            assert resp.status_code == 200
+            body = resp.json()
+            assert body["model"] == "deepseek-reasoner"
+            assert stub_llm.tiers == ["reasoning", "reasoning"]
+            assert "vm" in body["answer"]
+            assert len(body["promql_executed"]) == 2
+            assert body["reasoning_summary"]
+            tool_steps = [s for s in body["reasoning_steps"] if s["kind"] == "tool_call"]
+            assert [s["tool_name"] for s in tool_steps] == [
+                "list_servers",
+                "query_fleet_analytics",
+                "list_recent_incidents",
+            ]
+            assert any("vm (LINUX)" == dp["label"] and dp["value"] == "online" for dp in body["data_points"])
+            assert any("nginx-proxy" in dp["label"] for dp in body["data_points"])

@@ -59,8 +59,10 @@ PROMQL_TEMPLATES: dict[str, str] = {
         '100 - avg by (server_id) (rate(windows_cpu_time_total{{mode="idle",server_id="{server_id}"}}[5m])) * 100'
     ),
     "windows_memory_usage_pct": (
-        '(1 - windows_memory_available_bytes{{server_id="{server_id}"}} '
-        '/ windows_cs_physical_memory_bytes{{server_id="{server_id}"}}) * 100'
+        '(1 - (windows_memory_physical_free_bytes{{server_id="{server_id}"}} '
+        'or windows_memory_available_bytes{{server_id="{server_id}"}}) '
+        '/ (windows_memory_physical_total_bytes{{server_id="{server_id}"}} '
+        'or windows_cs_physical_memory_bytes{{server_id="{server_id}"}})) * 100'
     ),
     "windows_disk_usage_pct": (
         '(1 - windows_logical_disk_free_bytes{{server_id="{server_id}"}} '
@@ -132,8 +134,9 @@ PROMQL_FLEET_TEMPLATES: dict[str, str] = {
     "top_ram_vms": (
         "topk({top_k}, avg_over_time((max by (server_id) ((1 - node_memory_MemAvailable_bytes "
         "/ node_memory_MemTotal_bytes) * 100))[{window}:5m]) "
-        "or avg_over_time((max by (server_id) ((1 - windows_memory_available_bytes "
-        "/ windows_cs_physical_memory_bytes) * 100))[{window}:5m]))"
+        "or avg_over_time((max by (server_id) ((1 - (windows_memory_physical_free_bytes "
+        "or windows_memory_available_bytes) / (windows_memory_physical_total_bytes "
+        "or windows_cs_physical_memory_bytes)) * 100))[{window}:5m]))"
     ),
     "top_cpu_vms": (
         'topk({top_k}, avg_over_time((100 - avg by (server_id) (rate(node_cpu_seconds_total{{mode="idle"}}[5m])) * 100)[{window}:5m]) '
@@ -151,6 +154,9 @@ PROMQL_FLEET_TEMPLATES: dict[str, str] = {
     "top_container_oom": (
         "topk({top_k}, max by (server_id, container) (max_over_time(infrapulse_container_oom_killed[{window}])))"
     ),
+    "running_containers": (
+        "topk({top_k}, max by (server_id, container) (infrapulse_container_running))"
+    ),
     "expiring_ssl_certs": (
         "bottomk({top_k}, (x509_cert_not_after - time()) / 86400)"
     ),
@@ -164,6 +170,7 @@ _FLEET_UNITS: dict[str, str] = {
     "top_disk_vms": "%",
     "top_container_restarts": "restarts",
     "top_container_oom": "oom",
+    "running_containers": "running (1=up,0=stopped)",
     "expiring_ssl_certs": "days",
 }
 
@@ -468,10 +475,50 @@ class MCPToolRegistry:
                 },
             ),
             MCPToolDefinition(
+                name="list_servers",
+                description=(
+                    "List all registered InfraPulse VMs from management-backend joined with live "
+                    "AMP heartbeat (`up`) freshness to report which VMs are currently online or offline."
+                ),
+                read_only=True,
+                input_schema={
+                    "type": "object",
+                    "properties": {
+                        "status_filter": {
+                            "type": "string",
+                            "enum": ["all", "online", "offline"],
+                            "default": "all",
+                        },
+                        "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 50},
+                    },
+                },
+            ),
+            MCPToolDefinition(
+                name="list_recent_incidents",
+                description=(
+                    "List recent AIOps incidents and HITL approval states recorded in management-backend."
+                ),
+                read_only=True,
+                input_schema={
+                    "type": "object",
+                    "properties": {
+                        "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 10},
+                        "alert_status": {
+                            "type": "string",
+                            "enum": ["firing", "resolved"],
+                        },
+                        "approval_status": {
+                            "type": "string",
+                            "enum": ["pending", "approved", "rejected", "not_required"],
+                        },
+                    },
+                },
+            ),
+            MCPToolDefinition(
                 name="query_fleet_analytics",
                 description=(
                     "Execute a bounded read-only fleet-wide Top-K PromQL analytics query against AMP "
-                    "(top RAM/CPU/Disk VMs, top container restarts/OOM, or soonest-expiring SSL certs)."
+                    "(top RAM/CPU/Disk VMs, running containers, top container restarts/OOM, or soonest-expiring SSL certs)."
                 ),
                 read_only=True,
                 input_schema={
@@ -1391,8 +1438,336 @@ class MCPToolRegistry:
                 ),
             )
 
+    async def list_servers(
+        self,
+        *,
+        status_filter: str = "all",
+        limit: int = 50,
+    ) -> MCPToolCallResult:
+        """List registered VMs from management-backend joined with live AMP `up` heartbeat status."""
+        clean_filter = InputSanitizer.inspect_text(str(status_filter or "all"), field_name="status_filter").lower()
+        if clean_filter not in {"all", "online", "offline"}:
+            clean_filter = "all"
+        bounded_limit = max(1, min(int(limit or 50), 100))
+
+        amp_promql = (
+            "max by (server_id, managed_node_id, platform) "
+            "(up and ((time() - timestamp(up)) <= 180))"
+        )
+        amp_online_map: dict[str, dict[str, Any]] = {}
+        amp_queried = False
+        amp_error: str | None = None
+
+        if self.amp_client.is_configured:
+            try:
+                amp_payload = await self.amp_client.query(amp_promql)
+                amp_queried = True
+                series = (amp_payload.get("data") or {}).get("result") or []
+                for entry in series:
+                    if not isinstance(entry, dict):
+                        continue
+                    metric = entry.get("metric") or {}
+                    val_pair = entry.get("value") or []
+                    if not isinstance(metric, dict) or len(val_pair) < 2:
+                        continue
+                    try:
+                        val = float(val_pair[1])
+                    except (TypeError, ValueError):
+                        continue
+                    sid = str(metric.get("server_id") or "").strip()
+                    node_id = str(metric.get("managed_node_id") or "").strip() or None
+                    plat = str(metric.get("platform") or "").strip().lower() or None
+                    if not sid:
+                        continue
+                    info = {
+                        "server_id": sid,
+                        "managed_node_id": node_id,
+                        "platform": plat,
+                        "up_value": val,
+                        "online": val >= 1.0,
+                    }
+                    amp_online_map[sid.lower()] = info
+                    if node_id:
+                        amp_online_map[node_id.lower()] = info
+            except (AMPQueryError, httpx.HTTPError) as exc:
+                amp_error = str(exc)
+
+        mgmt_items: list[dict[str, Any]] = []
+        mgmt_queried = False
+        mgmt_error: str | None = None
+
+        if self.management_api_base_url:
+            url = f"{self.management_api_base_url}/api/v1/servers?limit={bounded_limit}"
+            owns_client = self._client is None
+            client = self._client or httpx.AsyncClient(timeout=self.management_api_timeout_seconds)
+            try:
+                resp = await client.get(url, headers=self._management_headers())
+                if resp.status_code == 200:
+                    payload = resp.json()
+                    raw_items = (
+                        payload.get("items")
+                        if isinstance(payload, dict)
+                        else payload
+                    )
+                    if isinstance(raw_items, list):
+                        mgmt_items = [item for item in raw_items if isinstance(item, dict)]
+                    mgmt_queried = True
+                else:
+                    mgmt_error = f"Management API HTTP {resp.status_code}"
+            except (httpx.HTTPError, ValueError) as exc:
+                mgmt_error = str(exc)
+            finally:
+                if owns_client:
+                    await client.aclose()
+
+        servers: list[dict[str, Any]] = []
+        seen_ids: set[str] = set()
+
+        for row in mgmt_items:
+            if row.get("archivedAt") or str(row.get("status") or "").lower() in {"archived", "retired"}:
+                continue
+            sid = str(row.get("id") or row.get("serverId") or "").strip()
+            name = str(row.get("name") or sid or "unknown").strip()
+            dashboard_ctx = row.get("dashboardContext") if isinstance(row.get("dashboardContext"), dict) else {}
+            onboarding = row.get("onboarding") if isinstance(row.get("onboarding"), dict) else {}
+            monitoring = onboarding.get("monitoring") if isinstance(onboarding.get("monitoring"), dict) else {}
+            platform = str(
+                row.get("platform")
+                or dashboard_ctx.get("platform")
+                or row.get("os")
+                or "unknown"
+            ).lower()
+            managed_node_id = (
+                row.get("managedNodeId")
+                or row.get("managed_node_id")
+                or dashboard_ctx.get("nodeId")
+            )
+            monitoring_health = str(
+                row.get("monitoringHealth")
+                or row.get("monitoring_health")
+                or monitoring.get("health")
+                or "Unknown"
+            )
+            last_sample = (
+                row.get("lastObservedSampleAt")
+                or row.get("last_observed_sample_at")
+                or monitoring.get("lastObservedSampleAt")
+            )
+
+            amp_match = (
+                amp_online_map.get(sid.lower())
+                or amp_online_map.get(name.lower())
+                or (amp_online_map.get(str(managed_node_id).lower()) if managed_node_id else None)
+            )
+            if amp_queried:
+                is_online = bool(amp_match and amp_match.get("online"))
+            else:
+                is_online = monitoring_health.lower() == "fresh"
+
+            servers.append(
+                {
+                    "server_id": sid or name,
+                    "name": name,
+                    "platform": platform,
+                    "managed_node_id": managed_node_id,
+                    "online": is_online,
+                    "status": "online" if is_online else "offline",
+                    "monitoring_health": monitoring_health,
+                    "last_observed_sample_at": last_sample,
+                    "hostname": row.get("hostname"),
+                    "ip_address": row.get("ipAddress") or row.get("ip_address"),
+                }
+            )
+            if sid:
+                seen_ids.add(sid.lower())
+            if managed_node_id:
+                seen_ids.add(str(managed_node_id).lower())
+
+        # Include AMP-discovered hosts even when management-backend is unconfigured or missing a record
+        for key, info in amp_online_map.items():
+            sid = str(info.get("server_id") or "")
+            node_id = info.get("managed_node_id")
+            if not sid or sid.lower() in seen_ids or (node_id and str(node_id).lower() in seen_ids):
+                continue
+            seen_ids.add(sid.lower())
+            if node_id:
+                seen_ids.add(str(node_id).lower())
+            servers.append(
+                {
+                    "server_id": sid,
+                    "name": sid,
+                    "platform": info.get("platform") or "unknown",
+                    "managed_node_id": node_id,
+                    "online": bool(info.get("online")),
+                    "status": "online" if info.get("online") else "offline",
+                    "monitoring_health": "Fresh" if info.get("online") else "Offline",
+                    "last_observed_sample_at": None,
+                    "hostname": None,
+                    "ip_address": None,
+                }
+            )
+
+        online_count = sum(1 for s in servers if s["online"])
+        offline_count = len(servers) - online_count
+
+        if clean_filter == "online":
+            filtered = [s for s in servers if s["online"]]
+        elif clean_filter == "offline":
+            filtered = [s for s in servers if not s["online"]]
+        else:
+            filtered = servers
+
+        degraded = not (amp_queried or mgmt_queried)
+        source = (
+            "management_and_amp_live"
+            if (mgmt_queried and amp_queried)
+            else "amp_live"
+            if amp_queried
+            else "management_api_live"
+            if mgmt_queried
+            else "inventory_unconfigured"
+        )
+        error_msg = "; ".join(e for e in (mgmt_error, amp_error) if e) or None
+
+        return MCPToolCallResult(
+            tool_name="list_servers",
+            success=not degraded,
+            degraded=degraded,
+            error=error_msg if degraded else None,
+            source=source,
+            data={
+                "status_filter": clean_filter,
+                "total": len(servers),
+                "online_count": online_count,
+                "offline_count": offline_count,
+                "returned_count": len(filtered),
+                "promql": amp_promql if amp_queried else None,
+                "servers": filtered,
+            },
+            formatted_context=(
+                f"Inventory `list_servers(status_filter={clean_filter})` returned {len(filtered)} server(s) "
+                f"(total={len(servers)}, online={online_count}, offline={offline_count}, source={source})."
+            ),
+        )
+
+    async def list_recent_incidents(
+        self,
+        *,
+        limit: int = 10,
+        alert_status: str | None = None,
+        approval_status: str | None = None,
+    ) -> MCPToolCallResult:
+        """Fetch recent AIOps incidents & HITL approval status from management-backend."""
+        bounded_limit = max(1, min(int(limit or 10), 50))
+        if not self.management_api_base_url:
+            return MCPToolCallResult(
+                tool_name="list_recent_incidents",
+                success=True,
+                degraded=True,
+                error=None,
+                source="management_api_unconfigured",
+                data={"items": [], "total": 0},
+                formatted_context="Management API is not configured; cannot list AIOps incidents.",
+            )
+
+        params: list[str] = [f"limit={bounded_limit}"]
+        if alert_status and str(alert_status).lower() in {"firing", "resolved"}:
+            params.append(f"alert_status={quote(str(alert_status).lower(), safe='')}")
+        if approval_status and str(approval_status).lower() in {"pending", "approved", "rejected", "not_required"}:
+            params.append(f"approval_status={quote(str(approval_status).lower(), safe='')}")
+
+        url = f"{self.management_api_base_url}/api/v1/aiops/incidents?{'&'.join(params)}"
+        owns_client = self._client is None
+        client = self._client or httpx.AsyncClient(timeout=self.management_api_timeout_seconds)
+        try:
+            resp = await client.get(url, headers=self._management_headers())
+            if resp.status_code != 200:
+                return MCPToolCallResult(
+                    tool_name="list_recent_incidents",
+                    success=False,
+                    degraded=True,
+                    error=f"Management API HTTP {resp.status_code}",
+                    source="management_api_error",
+                    data={"items": [], "total": 0, "status_code": resp.status_code},
+                    formatted_context=f"Management API `list_recent_incidents` returned HTTP {resp.status_code}.",
+                )
+            payload = resp.json()
+        except (httpx.HTTPError, ValueError) as exc:
+            return MCPToolCallResult(
+                tool_name="list_recent_incidents",
+                success=False,
+                degraded=True,
+                error=str(exc),
+                source="management_api_error",
+                data={"items": [], "total": 0},
+                formatted_context=f"Management API `list_recent_incidents` failed: {exc}",
+            )
+        finally:
+            if owns_client:
+                await client.aclose()
+
+        raw_items = payload.get("items") if isinstance(payload, dict) else payload
+        incidents: list[dict[str, Any]] = []
+        if isinstance(raw_items, list):
+            for row in raw_items[:bounded_limit]:
+                if not isinstance(row, dict):
+                    continue
+                incidents.append(
+                    {
+                        "id": row.get("id"),
+                        "alert_name": row.get("alertName"),
+                        "domain": row.get("domain"),
+                        "target_id": row.get("targetId"),
+                        "server_id": row.get("serverId"),
+                        "severity": row.get("severity"),
+                        "alert_status": row.get("alertStatus"),
+                        "approval_status": row.get("approvalStatus"),
+                        "recommended_action_id": row.get("recommendedActionId"),
+                        "summary": str(row.get("summary") or "")[:280],
+                        "created_at": row.get("createdAt"),
+                        "resolved_at": row.get("resolvedAt"),
+                    }
+                )
+        summary = payload.get("summary") if isinstance(payload, dict) else {}
+        return MCPToolCallResult(
+            tool_name="list_recent_incidents",
+            success=True,
+            degraded=False,
+            error=None,
+            source="management_api_live",
+            data={
+                "items": incidents,
+                "returned_count": len(incidents),
+                "summary": summary if isinstance(summary, dict) else {},
+            },
+            formatted_context=(
+                f"Management API `list_recent_incidents` returned {len(incidents)} incident(s)."
+            ),
+        )
+
     async def invoke_tool(self, tool_name: str, arguments: dict[str, Any]) -> MCPToolCallResult:
         """Dispatch an MCP tool call by name with strict argument validation."""
+        if tool_name == "list_servers":
+            return await self.list_servers(
+                status_filter=str(arguments.get("status_filter") or "all"),
+                limit=int(arguments.get("limit") if arguments.get("limit") is not None else 50),
+            )
+        if tool_name == "list_recent_incidents":
+            return await self.list_recent_incidents(
+                limit=int(arguments.get("limit") if arguments.get("limit") is not None else 10),
+                alert_status=arguments.get("alert_status"),
+                approval_status=arguments.get("approval_status"),
+            )
+        if tool_name == "query_domain_metrics":
+            return await self.query_domain_metrics(
+                domain=str(arguments.get("domain") or "vm"),
+                server_id=str(arguments.get("server_id") or ""),
+                os_type=str(arguments.get("os_type") or "linux"),
+                container=arguments.get("container"),
+                endpoint=arguments.get("endpoint"),
+                filepath=arguments.get("filepath"),
+                window_minutes=int(arguments.get("window_minutes") or 15),
+            )
         if tool_name == "query_prometheus":
             return await self.query_prometheus(
                 template=arguments.get("template"),

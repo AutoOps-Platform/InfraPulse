@@ -24,7 +24,7 @@ import {
 } from '../dto/aiops-incidents.dto.js';
 import { AiopsIncidentsRepository } from '../repositories/aiops-incidents.repository.js';
 
-const AIOPS_PROXY_TIMEOUT_MS = 30_000;
+const AIOPS_PROXY_TIMEOUT_MS = 65_000;
 const AIOPS_CHAT_MAX_MESSAGE_LENGTH = 2000;
 const AIOPS_CHAT_MAX_HISTORY_TURNS = 10;
 const AIOPS_CHAT_MAX_TURN_LENGTH = 4000;
@@ -319,10 +319,19 @@ export class AiopsIncidentsService {
       language = input.language;
     }
 
+    let reasoningMode: boolean | undefined;
+    if (input.reasoning_mode !== undefined) {
+      if (typeof input.reasoning_mode !== 'boolean') {
+        throw new ApiError('invalid_request');
+      }
+      reasoningMode = input.reasoning_mode;
+    }
+
     const payload = {
       message,
       ...(history ? { history } : {}),
       ...(language ? { language } : {}),
+      ...(reasoningMode !== undefined ? { reasoning_mode: reasoningMode } : {}),
     };
     return this.proxyAiops('/api/v1/assistant/chat', 'POST', payload);
   }

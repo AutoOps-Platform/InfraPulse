@@ -669,6 +669,8 @@ async def test_query_logs_schema_and_tool_registry_listing() -> None:
     assert set(tools.keys()) == {
         "query_prometheus",
         "query_fleet_analytics",
+        "list_servers",
+        "list_recent_incidents",
         "get_server_context",
         "get_ssl_target_context",
         "reprobe_ssl_target",

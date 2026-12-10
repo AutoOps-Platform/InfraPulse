@@ -20,6 +20,7 @@ import {
 import {
   AiopsServiceOnly,
   CurrentUser,
+  UserOrAiopsRoles,
   UserRoles,
   type UserPrincipal,
 } from '../../auth/guards/auth.guard.js';
@@ -45,7 +46,7 @@ export class AiopsIncidentsController {
   constructor(private readonly service: AiopsIncidentsService) {}
 
   @Get('incidents')
-  @UserRoles('Viewer', 'Operator', 'Admin')
+  @UserOrAiopsRoles('Viewer', 'Operator', 'Admin')
   @ApiOkResponse({ description: 'List AIOps incident history and approval status.' })
   @ApiOperation({ summary: 'List AIOps incidents' })
   list(@Query() query: Record<string, unknown>) {
