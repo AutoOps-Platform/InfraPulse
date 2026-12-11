@@ -66,6 +66,7 @@ groups:
         labels:
           severity: warning
           domain: container
+          action_id: restart-approved-container
           source_system: infrapulse
         annotations:
           summary: "Container {{ $labels.container }} is unhealthy on VM {{ $labels.server_id }}"
@@ -166,6 +167,7 @@ groups:
         labels:
           severity: warning
           domain: container
+          action_id: restart-approved-container
           source_system: infrapulse
         annotations:
           summary: "Container {{ $labels.container }} is in a restart loop on VM {{ $labels.server_id }}"

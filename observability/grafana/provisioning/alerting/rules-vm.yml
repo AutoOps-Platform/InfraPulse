@@ -261,6 +261,7 @@ groups:
           severity: warning
           domain: vm
           platform: linux
+          action_id: cleanup-temp-directory
           source_system: infrapulse
         annotations:
           summary: "Low disk space on Linux VM {{ $labels.server_id }} ({{ $labels.mountpoint }})"
@@ -455,6 +456,7 @@ groups:
           severity: warning
           domain: vm
           platform: windows
+          action_id: cleanup-temp-directory
           source_system: infrapulse
         annotations:
           summary: "Low disk space on Windows VM {{ $labels.server_id }} ({{ $labels.volume }})"

@@ -19,6 +19,87 @@ import { useResource } from '../hooks/useApi';
 
 type FilterMode = 'all' | 'pending' | 'approved' | 'rejected' | 'firing' | 'resolved';
 
+interface ActionMeta {
+  label: string;
+  description: string;
+}
+
+const ACTION_CATALOG: Record<string, ActionMeta> = {
+  'collect-container-diagnostics': {
+    label: 'Thu thập chẩn đoán container',
+    description: 'Chỉ đọc trạng thái container và 20 dòng nhật ký gần nhất từ máy chủ (không khởi động lại container).',
+  },
+  'restart-approved-container': {
+    label: 'Khởi động lại container',
+    description: 'Thực thi khởi động lại container gặp sự cố nằm trong danh sách cho phép.',
+  },
+  'restart-approved-service': {
+    label: 'Khởi động lại dịch vụ hệ thống',
+    description: 'Khởi động lại dịch vụ nằm trong danh sách cho phép trên máy chủ.',
+  },
+  'cleanup-temp-directory': {
+    label: 'Dọn dẹp thư mục tạm',
+    description: 'Xóa các tệp tạm cũ để giải phóng dung lượng ổ đĩa.',
+  },
+  'rotate-noncritical-logs': {
+    label: 'Xoay vòng nhật ký cũ',
+    description: 'Nén hoặc cắt giảm các tệp nhật ký không quan trọng có dung lượng lớn.',
+  },
+  'reprobe-ssl-target': {
+    label: 'Kiểm tra lại chứng chỉ SSL',
+    description: 'Kết nối TLS trực tiếp tới đích để xác minh lại tình trạng chứng chỉ.',
+  },
+  'refresh-metrics-collector-cache': {
+    label: 'Làm mới bộ đệm giám sát',
+    description: 'Cập nhật lại bộ đệm thu thập dữ liệu trên máy chủ.',
+  },
+  'manual-review': {
+    label: 'Kiểm tra thủ công',
+    description: 'Sự cố cần quản trị viên kiểm tra trực tiếp, không tự động thực thi lệnh.',
+  },
+};
+
+function describeAction(actionId?: string | null): ActionMeta & { slug: string } {
+  const slug = (actionId ?? '').trim() || 'manual-review';
+  const meta = ACTION_CATALOG[slug] ?? {
+    label: slug,
+    description: 'Hành động xử lý được đề xuất từ phân tích sự cố.',
+  };
+  return { ...meta, slug };
+}
+
+function formatActor(decidedBy: string | null): string {
+  if (!decidedBy) return 'Chưa có';
+  if (decidedBy.startsWith('telegram:')) return 'Quản trị viên (Telegram)';
+  if (decidedBy.startsWith('grafana:') || decidedBy.startsWith('web:')) return 'Quản trị viên (Grafana)';
+  return decidedBy;
+}
+
+interface ParsedContainerDiag {
+  status: string;
+  restarts: string;
+  oom: string;
+  exitCode: string;
+  logs: string[];
+}
+
+function parseContainerDiagnostics(raw: string): ParsedContainerDiag | null {
+  const match = raw.match(
+    /^status=(\S+)\s+restarts=(\S+)\s+oom=(\S+)\s+exit=(\S+)(?:\s*\|\s*recent_logs:\s*([\s\S]*))?$/i,
+  );
+  if (!match) return null;
+  const [, status, restarts, oom, exitCode, rawLogs = ''] = match;
+  const normalized = rawLogs
+    .trim()
+    .replace(/\s+(?=\d{4}[/-]\d{2}[/-]\d{2}[ T]\d{2}:\d{2}:\d{2})/g, '\n')
+    .replace(/\s+(?=\/docker-entrypoint(?:\.sh|\.d\/))/g, '\n');
+  const logs = normalized
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  return { status, restarts, oom, exitCode, logs };
+}
+
 const getIncidentStyles = (t: GrafanaTheme2) => ({
   header: css`
     display: flex;
@@ -141,6 +222,12 @@ const getIncidentStyles = (t: GrafanaTheme2) => ({
     overflow: hidden;
     text-overflow: ellipsis;
   `,
+  wrapPrimary: css`
+    font-weight: ${t.typography.fontWeightMedium};
+    color: ${t.colors.text.primary};
+    overflow-wrap: anywhere;
+    line-height: 1.4;
+  `,
   subText: css`
     font-size: ${t.typography.bodySmall.fontSize};
     color: ${t.colors.text.secondary};
@@ -148,6 +235,12 @@ const getIncidentStyles = (t: GrafanaTheme2) => ({
     overflow: hidden;
     text-overflow: ellipsis;
     margin-top: 2px;
+  `,
+  wrapSub: css`
+    font-size: ${t.typography.bodySmall.fontSize};
+    color: ${t.colors.text.secondary};
+    line-height: 1.45;
+    overflow-wrap: anywhere;
   `,
   monoSub: css`
     font-family: ${t.typography.fontFamilyMonospace};
@@ -157,6 +250,17 @@ const getIncidentStyles = (t: GrafanaTheme2) => ({
     overflow: hidden;
     text-overflow: ellipsis;
     margin-top: 2px;
+  `,
+  monoChip: css`
+    display: inline-block;
+    font-family: ${t.typography.fontFamilyMonospace};
+    font-size: 12px;
+    padding: 2px 8px;
+    border-radius: ${t.shape.radius.default};
+    background: ${t.colors.background.canvas};
+    border: 1px solid ${t.colors.border.weak};
+    color: ${t.colors.text.primary};
+    overflow-wrap: anywhere;
   `,
   domainTag: css`
     display: inline-block;
@@ -181,20 +285,104 @@ const getIncidentStyles = (t: GrafanaTheme2) => ({
   rightCol: css`
     text-align: right !important;
   `,
+  detailModal: css`
+    width: 760px;
+    max-width: 94vw;
+  `,
   detailMeta: css`
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: ${t.spacing(1.5)};
+    gap: ${t.spacing(1.5, 2)};
     margin-bottom: ${t.spacing(2)};
-    padding: ${t.spacing(1.5)};
+    padding: ${t.spacing(2)};
     background: ${t.colors.background.secondary};
     border: 1px solid ${t.colors.border.weak};
     border-radius: ${t.shape.radius.default};
+    @media (max-width: 640px) {
+      grid-template-columns: 1fr;
+    }
+  `,
+  execCard: css`
+    margin-bottom: ${t.spacing(2.5)};
+    padding: ${t.spacing(2)};
+    background: ${t.colors.background.secondary};
+    border: 1px solid ${t.colors.border.medium};
+    border-left: 3px solid ${t.colors.success.main};
+    border-radius: ${t.shape.radius.default};
+    display: flex;
+    flex-direction: column;
+    gap: ${t.spacing(1.25)};
+  `,
+  execCardFailed: css`
+    border-left-color: ${t.colors.error.main};
+  `,
+  execCardWarn: css`
+    border-left-color: ${t.colors.warning.main};
+  `,
+  execHeader: css`
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: ${t.spacing(1)};
+  `,
+  execTitle: css`
+    font-size: 13px;
+    font-weight: ${t.typography.fontWeightMedium};
+    color: ${t.colors.text.primary};
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    margin: 0;
+  `,
+  execMetaRow: css`
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: ${t.spacing(1)};
+    font-size: 12px;
+    color: ${t.colors.text.secondary};
+  `,
+  statChips: css`
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: ${t.spacing(1)};
+    @media (max-width: 600px) {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  `,
+  statChip: css`
+    background: ${t.colors.background.primary};
+    border: 1px solid ${t.colors.border.weak};
+    border-radius: ${t.shape.radius.default};
+    padding: ${t.spacing(1, 1.25)};
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  `,
+  logBox: css`
+    margin: 0;
+    padding: ${t.spacing(1.5)};
+    background: ${t.colors.background.canvas};
+    border: 1px solid ${t.colors.border.weak};
+    border-radius: ${t.shape.radius.default};
+    font-family: ${t.typography.fontFamilyMonospace};
+    font-size: 12px;
+    line-height: 1.55;
+    color: ${t.colors.text.primary};
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    max-height: 240px;
+    overflow-y: auto;
   `,
   detailSection: css`
     margin-bottom: ${t.spacing(2)};
+    padding-bottom: ${t.spacing(1.5)};
+    border-bottom: 1px solid ${t.colors.border.weak};
+    &:last-of-type {
+      border-bottom: none;
+    }
     h4 {
-      font-size: 13px;
+      font-size: 12px;
       color: ${t.colors.text.secondary};
       margin: 0 0 ${t.spacing(0.75)} 0;
       text-transform: uppercase;
@@ -203,12 +391,12 @@ const getIncidentStyles = (t: GrafanaTheme2) => ({
     p {
       margin: 0;
       white-space: pre-wrap;
-      line-height: 1.5;
+      line-height: 1.55;
     }
     ul {
       margin: 0;
       padding-left: ${t.spacing(2.5)};
-      line-height: 1.5;
+      line-height: 1.55;
     }
   `,
   toolList: css`
@@ -259,11 +447,102 @@ function ApprovalBadge({ status }: { status: string }) {
 function RemediationBadge({ status }: { status?: string | null }) {
   const s = (status ?? '').toLowerCase();
   if (!s) return null;
-  if (s === 'succeeded') return <Badge text="Đã thực thi" color="green" />;
+  if (s === 'succeeded') return <Badge text="Đã chạy thành công" color="green" />;
   if (s === 'dispatched') return <Badge text="Đang chạy lệnh" color="blue" />;
   if (s === 'failed') return <Badge text="Thực thi lỗi" color="red" />;
   if (s === 'skipped') return <Badge text="Xử lý thủ công" color="orange" />;
   return <Badge text={status ?? ''} color="blue" />;
+}
+
+function ExecutionResultCard({ incident }: { incident: AiopsIncident }) {
+  const ui = useStyles2(getIncidentStyles);
+  const action = describeAction(incident.recommendedActionId);
+  const status = (incident.remediationStatus ?? '').toLowerCase();
+  const parsedDiag = incident.remediationOutput ? parseContainerDiagnostics(incident.remediationOutput) : null;
+
+  const cardClass = [
+    ui.execCard,
+    status === 'failed' ? ui.execCardFailed : '',
+    status === 'skipped' || status === 'dispatched' ? ui.execCardWarn : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+  return (
+    <div className={cardClass}>
+      <div className={ui.execHeader}>
+        <h4 className={ui.execTitle}>Kết quả phê duyệt &amp; thực thi tự động</h4>
+        <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+          <ApprovalBadge status={incident.approvalStatus} />
+          <RemediationBadge status={incident.remediationStatus} />
+        </div>
+      </div>
+
+      <div>
+        <div className={ui.wrapPrimary}>
+          Hành động đã chạy: {action.label}{' '}
+          <span className={ui.monoChip}>{action.slug}</span>
+        </div>
+        <div className={ui.wrapSub} style={{ marginTop: '4px' }}>
+          {action.description}
+        </div>
+      </div>
+
+      <div className={ui.execMetaRow}>
+        {incident.decidedBy && (
+          <span title={incident.decidedBy}>
+            Người duyệt: <strong>{formatActor(incident.decidedBy)}</strong> ({formatDateTime(incident.decidedAt)})
+          </span>
+        )}
+        {incident.remediationCommandId && (
+          <span>
+            Mã lệnh từ xa: <span className={ui.monoChip}>{incident.remediationCommandId}</span>
+          </span>
+        )}
+        {incident.remediationAt && <span>Thực thi lúc: {formatDateTime(incident.remediationAt)}</span>}
+      </div>
+
+      {parsedDiag ? (
+        <>
+          <div className={ui.statChips}>
+            <div className={ui.statChip}>
+              <span className={ui.wrapSub}>Trạng thái container</span>
+              <span className={ui.wrapPrimary}>{parsedDiag.status}</span>
+            </div>
+            <div className={ui.statChip}>
+              <span className={ui.wrapSub}>Số lần khởi động lại</span>
+              <span className={ui.wrapPrimary}>{parsedDiag.restarts}</span>
+            </div>
+            <div className={ui.statChip}>
+              <span className={ui.wrapSub}>Bị OOMKilled</span>
+              <span className={ui.wrapPrimary}>{parsedDiag.oom === 'true' ? 'Có' : 'Không'}</span>
+            </div>
+            <div className={ui.statChip}>
+              <span className={ui.wrapSub}>Mã thoát (Exit code)</span>
+              <span className={ui.wrapPrimary}>{parsedDiag.exitCode}</span>
+            </div>
+          </div>
+          {parsedDiag.logs.length > 0 && (
+            <div>
+              <div className={ui.wrapSub} style={{ marginBottom: '6px' }}>
+                Nhật ký gần nhất thu thập từ container ({parsedDiag.logs.length} dòng):
+              </div>
+              <pre className={ui.logBox}>{parsedDiag.logs.join('\n')}</pre>
+            </div>
+          )}
+        </>
+      ) : (
+        incident.remediationOutput && (
+          <div>
+            <div className={ui.wrapSub} style={{ marginBottom: '6px' }}>
+              Phản hồi từ hệ thống thực thi:
+            </div>
+            <pre className={ui.logBox}>{incident.remediationOutput}</pre>
+          </div>
+        )
+      )}
+    </div>
+  );
 }
 
 function IncidentDetailModal({
@@ -280,18 +559,26 @@ function IncidentDetailModal({
   onClose: () => void;
 }) {
   const ui = useStyles2(getIncidentStyles);
+  const action = describeAction(incident.recommendedActionId);
+  const hasExecution = Boolean(incident.remediationStatus || incident.remediationOutput);
+
   return (
-    <Modal title={`${incident.alertName} — ${incident.targetId}`} isOpen onDismiss={onClose}>
+    <Modal
+      className={ui.detailModal}
+      title={`Chi tiết sự cố — ${incident.alertName}`}
+      isOpen
+      onDismiss={onClose}
+    >
       <div className={ui.detailMeta}>
         <div>
-          <div className={ui.subText}>Máy chủ / Đối tượng</div>
-          <div className={ui.primaryText}>
-            {incident.serverId} • {incident.domain.toUpperCase()}
+          <div className={ui.wrapSub}>Đối tượng sự cố</div>
+          <div className={ui.wrapPrimary} style={{ marginTop: '2px' }}>
+            <span className={ui.monoChip}>{incident.targetId}</span>
           </div>
         </div>
         <div>
-          <div className={ui.subText}>Mức độ / Trạng thái</div>
-          <div style={{ display: 'flex', gap: '8px', marginTop: '4px' }}>
+          <div className={ui.wrapSub}>Mức độ / Trạng thái</div>
+          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '4px' }}>
             <SeverityBadge severity={incident.severity} />
             <ApprovalBadge status={incident.approvalStatus} />
             <Badge
@@ -301,32 +588,36 @@ function IncidentDetailModal({
           </div>
         </div>
         <div>
-          <div className={ui.subText}>Độ tin cậy phân tích</div>
-          <div className={ui.primaryText}>
-            {Math.round(incident.confidence * 100)}%
+          <div className={ui.wrapSub}>Máy chủ / Phạm vi</div>
+          <div className={ui.wrapPrimary} style={{ marginTop: '2px' }}>
+            {incident.serverId} · <span className={ui.domainTag}>{incident.domain}</span>
           </div>
         </div>
         <div>
-          <div className={ui.subText}>Mã phê duyệt / Hành động đề xuất</div>
-          <div className={ui.monoSub}>
-            {incident.approvalId ?? '—'} • {incident.recommendedActionId ?? 'manual-review'}
+          <div className={ui.wrapSub}>Hành động đề xuất</div>
+          <div className={ui.wrapPrimary} style={{ marginTop: '2px' }}>
+            {action.label} <span className={ui.monoChip}>{action.slug}</span>
           </div>
         </div>
         <div>
-          <div className={ui.subText}>Phát hiện lúc</div>
-          <div className={ui.primaryText}>{formatDateTime(incident.createdAt)}</div>
+          <div className={ui.wrapSub}>Phát hiện lúc / Độ tin cậy AI</div>
+          <div className={ui.wrapPrimary} style={{ marginTop: '2px' }}>
+            {formatDateTime(incident.createdAt)} · {Math.round(incident.confidence * 100)}%
+          </div>
         </div>
         <div>
-          <div className={ui.subText}>Phê duyệt / Hồi phục</div>
-          <div className={ui.primaryText}>
+          <div className={ui.wrapSub}>Phê duyệt / Mã phê duyệt</div>
+          <div className={ui.wrapPrimary} style={{ marginTop: '2px' }} title={incident.decidedBy ?? undefined}>
             {incident.decidedBy
-              ? `${incident.decidedBy} (${formatDateTime(incident.decidedAt)})`
-              : incident.resolvedAt
-                ? `Đã khắc phục ${formatDateTime(incident.resolvedAt)}`
+              ? `${formatActor(incident.decidedBy)} (${formatDateTime(incident.decidedAt)})`
+              : incident.approvalId
+                ? `Mã: ${incident.approvalId}`
                 : 'Chưa có'}
           </div>
         </div>
       </div>
+
+      {hasExecution && <ExecutionResultCard incident={incident} />}
 
       <div className={ui.detailSection}>
         <h4>Tóm tắt sự cố</h4>
@@ -389,25 +680,9 @@ function IncidentDetailModal({
         </div>
       )}
 
-      {(incident.remediationStatus || incident.remediationOutput) && (
-        <div className={ui.detailSection}>
-          <h4>Kết quả thực thi tự động</h4>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginBottom: '6px' }}>
-            <RemediationBadge status={incident.remediationStatus} />
-            {incident.remediationCommandId && (
-              <span className={ui.monoSub}>Mã lệnh: {incident.remediationCommandId}</span>
-            )}
-            {incident.remediationAt && (
-              <span className={ui.subText}>({formatDateTime(incident.remediationAt)})</span>
-            )}
-          </div>
-          {incident.remediationOutput && <p>{incident.remediationOutput}</p>}
-        </div>
-      )}
-
       {admin && incident.approvalStatus === 'pending' && (
-        <Alert severity="info" title="Lưu ý khi phê duyệt">
-          Bấm Phê duyệt sẽ đồng bộ trạng thái với Telegram và tự động thực thi hành động an toàn trong allowlist (dọn thư mục tạm, xoay log, khởi động lại container/dịch vụ cho phép hoặc kiểm tra lại SSL).
+        <Alert severity="info" title={`Sẽ thực thi khi phê duyệt: ${action.label}`}>
+          {action.description} Trạng thái phê duyệt sẽ đồng bộ tự động với Telegram.
         </Alert>
       )}
 
@@ -482,9 +757,10 @@ export default function AIOpsIncidents() {
     setNotice(undefined);
     try {
       const updated = await api.decideAiopsIncident(incident.id, decision);
+      const action = describeAction(updated.recommendedActionId);
       const remNote =
-        decision === 'approved' && updated.remediationOutput
-          ? ` — ${updated.remediationOutput}`
+        decision === 'approved' && updated.remediationStatus
+          ? ` — ${action.label}: ${updated.remediationStatus === 'succeeded' ? 'Thành công' : updated.remediationStatus === 'failed' ? 'Thất bại' : updated.remediationStatus}`
           : '';
       setNotice({
         severity: updated.remediationStatus === 'failed' ? 'error' : 'success',
@@ -599,19 +875,19 @@ export default function AIOpsIncidents() {
         <div className={ui.tableCard}>
           <table className={ui.table}>
             <colgroup>
-              <col style={{ width: '28%' }} />
+              <col style={{ width: '26%' }} />
               <col style={{ width: '88px' }} />
-              <col style={{ width: '98px' }} />
-              <col style={{ width: '146px' }} />
+              <col style={{ width: '92px' }} />
+              <col style={{ width: '176px' }} />
               <col />
-              <col style={{ width: '124px' }} />
+              <col style={{ width: '116px' }} />
             </colgroup>
             <thead>
               <tr>
                 <th scope="col">Sự cố / Đối tượng</th>
                 <th scope="col">Phạm vi</th>
                 <th scope="col">Mức độ</th>
-                <th scope="col">Phê duyệt</th>
+                <th scope="col">Phê duyệt &amp; Thực thi</th>
                 <th scope="col">Phân tích AI</th>
                 <th scope="col" className={ui.rightCol}>
                   Thao tác
@@ -640,11 +916,11 @@ export default function AIOpsIncidents() {
                       <ApprovalBadge status={item.approvalStatus} />
                       <RemediationBadge status={item.remediationStatus} />
                     </div>
-                    <div className={ui.subText}>
+                    <div className={ui.subText} title={item.decidedBy ?? undefined}>
                       {item.alertStatus === 'resolved'
                         ? '🟢 Đã khắc phục'
                         : item.decidedBy
-                          ? item.decidedBy
+                          ? formatActor(item.decidedBy)
                           : '🔴 Đang xảy ra'}
                     </div>
                   </td>
@@ -653,7 +929,7 @@ export default function AIOpsIncidents() {
                       {item.summary}
                     </div>
                     <div className={ui.subText} title={item.createdAt}>
-                      {formatRelative(item.createdAt)}
+                      {formatRelative(item.createdAt)} · {describeAction(item.recommendedActionId).label}
                     </div>
                   </td>
                   <td className={ui.rightCol}>

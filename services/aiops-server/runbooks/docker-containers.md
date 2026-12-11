@@ -33,7 +33,7 @@ Applies to Docker containers monitored across Linux VMs (Alloy `prometheus.expor
 - **Procedures:**
   1. Query AMP container metrics (`infrapulse_container_health_code`, `infrapulse_container_restarts_total`, `infrapulse_container_state_code`).
   2. Run read-only diagnostics (`collect-container-diagnostics`) and `get_server_context` to check upstream dependencies and host health.
-  3. MEDIUM POLICY: `restart-approved-container` is NEVER allowlisted for auto-execution. Generate RCA understanding, proposed resolution, and brief traffic-interruption impact, then request Telegram HITL approval.
+  3. MEDIUM POLICY: `restart-approved-container` requires administrator HITL approval before execution (never executed autonomously without approval). Generate concise RCA, brief traffic-interruption impact, and set `recommended_action_id` to `restart-approved-container` when requesting Telegram HITL approval.
   4. Post-check after approved AWS SSM container restart: verify `infrapulse_container_running == 1` and `infrapulse_container_health_code == 1` for 5 consecutive minutes.
 - **Postchecks:**
   - Verify `infrapulse_container_running == 1` and `infrapulse_container_health_code == 1` for 5 consecutive minutes.
