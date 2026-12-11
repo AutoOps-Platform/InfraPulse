@@ -100,8 +100,8 @@ class SaSaAgent:
         self._last_policy_by_fingerprint: dict[str, PolicyDecision] = {}
 
         if hasattr(self.telegram_service, "set_decision_hooks"):
-            async def _persist_decision(record: ApprovalRecord) -> None:
-                await self.management_client.record_decision_by_approval(
+            async def _persist_decision(record: ApprovalRecord) -> tuple[int, dict[str, Any] | None]:
+                return await self.management_client.record_decision_by_approval(
                     approval_id=record.approval_id,
                     decision=record.status.value,
                     decided_by=f"telegram:{record.decided_by or 'admin'}",

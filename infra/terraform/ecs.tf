@@ -35,6 +35,7 @@ locals {
       INFRAPULSE_ELIGIBILITY_VALUE          = local.eligibility_value
       INFRAPULSE_CONFIG_DOCUMENT_NAME       = local.config_document_name
       INFRAPULSE_DECOMMISSION_DOCUMENT_NAME = local.decommission_document_name
+      INFRAPULSE_REMEDIATE_DOCUMENT_NAME    = local.remediate_document_name
       INFRAPULSE_METRIC_NAMESPACE           = local.metric_namespace
       INFRAPULSE_AMP_WORKSPACE_ID           = local.amp_workspace_id
       INFRAPULSE_AMP_ENDPOINT               = local.amp_endpoint

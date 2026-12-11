@@ -4,6 +4,7 @@ locals {
   approved_document_arns = [
     "${local.ssm_arn_prefix}:document/${local.config_document_name}",
     "${local.ssm_arn_prefix}:document/${local.decommission_document_name}",
+    "${local.ssm_arn_prefix}:document/${local.remediate_document_name}",
   ]
   approved_preset_arns = [
     "${local.ssm_arn_prefix}:parameter${local.linux_preset_name}",

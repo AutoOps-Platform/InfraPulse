@@ -26,6 +26,7 @@ const AwsEnvSchema = z.object({
   INFRAPULSE_CONFIG_DOCUMENT_VERSION: z.string().regex(/^[1-9]\d{0,9}$/).optional(),
   INFRAPULSE_DECOMMISSION_DOCUMENT_NAME: z.string().regex(/^[A-Za-z0-9._-]{3,128}$/).optional(),
   INFRAPULSE_DECOMMISSION_DOCUMENT_VERSION: z.string().regex(/^[1-9]\d{0,9}$/).optional(),
+  INFRAPULSE_REMEDIATE_DOCUMENT_NAME: z.string().regex(/^[A-Za-z0-9._-]{3,128}$/).optional(),
   INFRAPULSE_BOOTSTRAP_BUCKET: z.string().regex(/^[a-z0-9.-]{3,63}$/).optional(),
   INFRAPULSE_AMP_ENDPOINT: z
     .string()
@@ -49,6 +50,7 @@ export interface AwsConfig {
   readonly configVersion: string | null;
   readonly cleanupDocument: string;
   readonly cleanupVersion: string | null;
+  readonly remediateDocument: string;
   readonly bootstrapBucket: string | null;
   readonly bootstrapUrlTtlSeconds: number;
   readonly maxActiveNodes: number;
@@ -109,6 +111,7 @@ export function validateAwsConfig(env: NodeJS.ProcessEnv): AwsConfig {
     configVersion: checkVersion(d.INFRAPULSE_CONFIG_DOCUMENT_VERSION),
     cleanupDocument: d.INFRAPULSE_DECOMMISSION_DOCUMENT_NAME ?? `InfraPulse-${d.INFRAPULSE_DEPLOYMENT_ID}-Decommission`,
     cleanupVersion: checkVersion(d.INFRAPULSE_DECOMMISSION_DOCUMENT_VERSION),
+    remediateDocument: d.INFRAPULSE_REMEDIATE_DOCUMENT_NAME ?? `InfraPulse-${d.INFRAPULSE_DEPLOYMENT_ID}-Remediate`,
     bootstrapBucket: d.INFRAPULSE_BOOTSTRAP_BUCKET ?? null,
     bootstrapUrlTtlSeconds: d.INFRAPULSE_BOOTSTRAP_URL_TTL_SECONDS ?? 1800,
     maxActiveNodes: d.INFRAPULSE_MAX_ACTIVE_NODES ?? 5,

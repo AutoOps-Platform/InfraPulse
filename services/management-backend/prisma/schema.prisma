@@ -419,9 +419,13 @@ model AiopsIncident {
   confidence            Float     @default(0.75)
   approval_id           String?   @unique(map: "aiops_incidents_approval_id_key") @db.VarChar(64)
   approval_status       String    @default("not_required") @db.VarChar(24)
-  decided_by            String?   @db.VarChar(128)
-  decided_at            DateTime? @db.Timestamptz(6)
-  telegram_message_id   Int?
+  decided_by             String?   @db.VarChar(128)
+  decided_at             DateTime? @db.Timestamptz(6)
+  remediation_status     String?   @db.VarChar(24)
+  remediation_command_id String?   @db.VarChar(128)
+  remediation_output     String?   @db.Text
+  remediation_at         DateTime? @db.Timestamptz(6)
+  telegram_message_id    Int?
   resolved_at           DateTime? @db.Timestamptz(6)
   created_at            DateTime  @default(now()) @db.Timestamptz(6)
   updated_at            DateTime  @default(now()) @db.Timestamptz(6)

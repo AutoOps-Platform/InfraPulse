@@ -30,6 +30,7 @@ const CONFIG: AwsConfig = {
   configVersion: '1',
   cleanupDocument: 'InfraPulse-lab-20261118-Decommission',
   cleanupVersion: '1',
+  remediateDocument: 'InfraPulse-lab-20261118-Remediate',
   bootstrapBucket: null,
   bootstrapUrlTtlSeconds: 1800,
   maxActiveNodes: 5,

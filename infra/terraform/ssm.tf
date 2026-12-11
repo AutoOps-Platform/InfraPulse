@@ -45,6 +45,14 @@ resource "aws_ssm_document" "decommission" {
     }
   }
 }
+resource "aws_ssm_document" "remediate" {
+  name            = local.remediate_document_name
+  document_type   = "Command"
+  document_format = "JSON"
+  content         = file("${path.module}/../../agents/ssm/documents/remediate.json")
+  tags            = local.ownership_tags
+}
+
 resource "aws_ssm_parameter" "preset" {
   for_each = local.native_presets
   name     = each.value.name

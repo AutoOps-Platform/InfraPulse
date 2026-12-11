@@ -144,7 +144,8 @@ class ManagementIncidentClient:
             "decidedBy": decided_by[:128],
         }
         owns_client = self._client is None
-        client = self._client or httpx.AsyncClient(timeout=self.timeout_seconds)
+        decision_timeout = max(self.timeout_seconds, 35.0)
+        client = self._client or httpx.AsyncClient(timeout=decision_timeout)
         try:
             resp = await client.patch(url, headers=self._headers(), json=payload)
             body = resp.json() if resp.headers.get("content-type", "").startswith("application/json") else None

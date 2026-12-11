@@ -341,6 +341,10 @@ export class AiopsIncidentDto {
   @ApiProperty() readonly approvalStatus!: string;
   @ApiProperty({ type: String, nullable: true }) readonly decidedBy!: string | null;
   @ApiProperty({ type: String, format: 'date-time', nullable: true }) readonly decidedAt!: string | null;
+  @ApiProperty({ type: String, nullable: true }) readonly remediationStatus!: string | null;
+  @ApiProperty({ type: String, nullable: true }) readonly remediationCommandId!: string | null;
+  @ApiProperty({ type: String, nullable: true }) readonly remediationOutput!: string | null;
+  @ApiProperty({ type: String, format: 'date-time', nullable: true }) readonly remediationAt!: string | null;
   @ApiProperty({ type: Number, nullable: true }) readonly telegramMessageId!: number | null;
   @ApiProperty({ type: String, format: 'date-time', nullable: true }) readonly resolvedAt!: string | null;
   @ApiProperty({ format: 'date-time' }) readonly createdAt!: string;
@@ -379,6 +383,10 @@ export function aiopsIncidentDto(row: AiopsIncident): AiopsIncidentDto {
     approvalStatus: row.approval_status,
     decidedBy: row.decided_by,
     decidedAt: row.decided_at ? row.decided_at.toISOString() : null,
+    remediationStatus: row.remediation_status,
+    remediationCommandId: row.remediation_command_id,
+    remediationOutput: row.remediation_output,
+    remediationAt: row.remediation_at ? row.remediation_at.toISOString() : null,
     telegramMessageId: row.telegram_message_id,
     resolvedAt: row.resolved_at ? row.resolved_at.toISOString() : null,
     createdAt: row.created_at.toISOString(),

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { z } from 'zod';
-import type { Prisma } from '../../../../generated/prisma/client.js';
+import type { AiopsIncident, Prisma } from '../../../../generated/prisma/client.js';
 import { ApiError } from '../../../common/errors.js';
 import { inventoryId } from '../../../common/pagination.js';
 import { PrismaService, throwDatabaseError } from '../../../prisma/prisma.service.js';
@@ -19,6 +19,7 @@ import {
   type ResolveAiopsIncidentDto,
 } from '../dto/aiops-incidents.dto.js';
 import { AiopsIncidentsRepository } from '../repositories/aiops-incidents.repository.js';
+import { AiopsRemediationService } from './aiops-remediation.service.js';
 
 export interface AiopsIncidentListResponse {
   items: AiopsIncidentDto[];
@@ -52,6 +53,7 @@ export class AiopsIncidentsService {
     private readonly prisma: PrismaService,
     private readonly repo: AiopsIncidentsRepository,
     private readonly audit: AuditService,
+    @Optional() private readonly remediation?: AiopsRemediationService,
   ) {}
 
   async list(query: Record<string, unknown>): Promise<AiopsIncidentListResponse> {
@@ -197,6 +199,9 @@ export class AiopsIncidentsService {
       })
       .catch(throwDatabaseError);
 
+    if (input.decision === 'approved' && this.remediation) {
+      return aiopsIncidentDto(await this.runAndPersistRemediation(updated, actor, requestId));
+    }
     return aiopsIncidentDto(updated);
   }
 
@@ -223,7 +228,47 @@ export class AiopsIncidentsService {
       })
       .catch(throwDatabaseError);
 
+    if (input.decision === 'approved' && this.remediation) {
+      return aiopsIncidentDto(await this.runAndPersistRemediation(updated));
+    }
     return aiopsIncidentDto(updated);
+  }
+
+  private async runAndPersistRemediation(
+    incident: AiopsIncident,
+    actor?: UserPrincipal,
+    requestId?: string,
+  ): Promise<AiopsIncident> {
+    const exec = await this.remediation!.executeForIncident(incident);
+    const now = new Date();
+    return this.prisma
+      .$transaction(async (tx) => {
+        const row = await this.repo.update(tx, incident.id, {
+          remediation_status: exec.status,
+          remediation_command_id: exec.commandId,
+          remediation_output: exec.output.slice(0, 2000),
+          remediation_at: exec.executedAt,
+          updated_at: now,
+        });
+        await this.audit.append(tx, {
+          actor: actor ?? {
+            kind: 'service',
+            issuer: 'infrapulse',
+            subject: incident.decided_by ?? 'telegram-admin',
+          },
+          operation: 'update',
+          target: { type: 'aiops_incident', id: row.id },
+          outcome: exec.status === 'failed' ? 'failed' : 'success',
+          request_id: requestId ?? randomUUID(),
+          delta: {
+            remediation_action: row.recommended_action_id,
+            remediation_status: exec.status,
+            remediation_command_id: exec.commandId,
+          },
+        });
+        return row;
+      })
+      .catch(throwDatabaseError);
   }
 
   async resolveByFingerprint(input: ResolveAiopsIncidentDto): Promise<{ resolved: number }> {

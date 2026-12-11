@@ -8,6 +8,7 @@ import {
 } from './aws-client.factory.js';
 import { AwsSsmActivationAdapter } from './aws-ssm-activation.adapter.js';
 import { AwsSsmCommandAdapter } from './aws-ssm-command.adapter.js';
+import { AwsSsmRemediationAdapter } from './aws-ssm-remediation.adapter.js';
 import type { AwsPort } from './aws.port.js';
 import type { AgentRelease } from './release-config.js';
 
@@ -22,6 +23,7 @@ export {
 export class AwsSdkAdapter implements AwsPort {
   private readonly activations: AwsSsmActivationAdapter;
   private readonly commands: AwsSsmCommandAdapter;
+  private readonly remediation: AwsSsmRemediationAdapter;
   private readonly bootstrap: AwsBootstrapS3Adapter;
   private readonly metrics: AwsAmpMetricsAdapter;
 
@@ -35,6 +37,7 @@ export class AwsSdkAdapter implements AwsPort {
     const resolved = clients ?? createAwsClients(config, credentials);
     this.activations = new AwsSsmActivationAdapter(config, resolved, now);
     this.commands = new AwsSsmCommandAdapter(config, resolved, now, release);
+    this.remediation = new AwsSsmRemediationAdapter(config, resolved);
     this.bootstrap = new AwsBootstrapS3Adapter(config, resolved, now);
     this.metrics = new AwsAmpMetricsAdapter(config, resolved, release);
 
@@ -46,6 +49,7 @@ export class AwsSdkAdapter implements AwsPort {
     this.deregisterNode = this.activations.deregisterNode;
     this.sendCommand = this.commands.sendCommand;
     this.readCommand = this.commands.readCommand;
+    this.executeRemediation = this.remediation.executeRemediation;
     this.publishBootstrapArtifact = this.bootstrap.publishBootstrapArtifact;
     this.deleteBootstrapArtifact = this.bootstrap.deleteBootstrapArtifact;
     this.readMetrics = this.metrics.readMetrics;
@@ -59,6 +63,7 @@ export class AwsSdkAdapter implements AwsPort {
   readonly deregisterNode: AwsPort['deregisterNode'];
   readonly sendCommand: AwsPort['sendCommand'];
   readonly readCommand: AwsPort['readCommand'];
+  readonly executeRemediation: NonNullable<AwsPort['executeRemediation']>;
   readonly publishBootstrapArtifact: AwsPort['publishBootstrapArtifact'];
   readonly deleteBootstrapArtifact: AwsPort['deleteBootstrapArtifact'];
   readonly readMetrics: AwsPort['readMetrics'];

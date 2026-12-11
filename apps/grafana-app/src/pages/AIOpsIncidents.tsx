@@ -256,6 +256,16 @@ function ApprovalBadge({ status }: { status: string }) {
   return <Badge text="Không cần" color="blue" />;
 }
 
+function RemediationBadge({ status }: { status?: string | null }) {
+  const s = (status ?? '').toLowerCase();
+  if (!s) return null;
+  if (s === 'succeeded') return <Badge text="Đã thực thi" color="green" />;
+  if (s === 'dispatched') return <Badge text="Đang chạy lệnh" color="blue" />;
+  if (s === 'failed') return <Badge text="Thực thi lỗi" color="red" />;
+  if (s === 'skipped') return <Badge text="Xử lý thủ công" color="orange" />;
+  return <Badge text={status ?? ''} color="blue" />;
+}
+
 function IncidentDetailModal({
   incident,
   admin,
@@ -379,9 +389,25 @@ function IncidentDetailModal({
         </div>
       )}
 
+      {(incident.remediationStatus || incident.remediationOutput) && (
+        <div className={ui.detailSection}>
+          <h4>Kết quả thực thi tự động</h4>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginBottom: '6px' }}>
+            <RemediationBadge status={incident.remediationStatus} />
+            {incident.remediationCommandId && (
+              <span className={ui.monoSub}>Mã lệnh: {incident.remediationCommandId}</span>
+            )}
+            {incident.remediationAt && (
+              <span className={ui.subText}>({formatDateTime(incident.remediationAt)})</span>
+            )}
+          </div>
+          {incident.remediationOutput && <p>{incident.remediationOutput}</p>}
+        </div>
+      )}
+
       {admin && incident.approvalStatus === 'pending' && (
         <Alert severity="info" title="Lưu ý khi phê duyệt">
-          Thao tác Phê duyệt hoặc Từ chối sẽ cập nhật trạng thái xử lý và đồng bộ với Telegram (hệ thống không tự ý chạy lệnh can thiệp xuống máy chủ).
+          Bấm Phê duyệt sẽ đồng bộ trạng thái với Telegram và tự động thực thi hành động an toàn trong allowlist (dọn thư mục tạm, xoay log, khởi động lại container/dịch vụ cho phép hoặc kiểm tra lại SSL).
         </Alert>
       )}
 
@@ -456,11 +482,15 @@ export default function AIOpsIncidents() {
     setNotice(undefined);
     try {
       const updated = await api.decideAiopsIncident(incident.id, decision);
+      const remNote =
+        decision === 'approved' && updated.remediationOutput
+          ? ` — ${updated.remediationOutput}`
+          : '';
       setNotice({
-        severity: 'success',
+        severity: updated.remediationStatus === 'failed' ? 'error' : 'success',
         text:
           decision === 'approved'
-            ? `Đã lưu phê duyệt cho sự cố ${updated.alertName}.`
+            ? `Đã phê duyệt sự cố ${updated.alertName}${remNote}`
             : `Đã lưu từ chối cho sự cố ${updated.alertName}.`,
       });
       if (selected?.id === updated.id) {
@@ -606,7 +636,10 @@ export default function AIOpsIncidents() {
                     <SeverityBadge severity={item.severity} />
                   </td>
                   <td className={ui.badgeCell}>
-                    <ApprovalBadge status={item.approvalStatus} />
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px' }}>
+                      <ApprovalBadge status={item.approvalStatus} />
+                      <RemediationBadge status={item.remediationStatus} />
+                    </div>
                     <div className={ui.subText}>
                       {item.alertStatus === 'resolved'
                         ? '🟢 Đã khắc phục'

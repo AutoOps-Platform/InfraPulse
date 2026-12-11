@@ -109,6 +109,10 @@ export interface AiopsIncident {
   approvalStatus: 'pending' | 'approved' | 'rejected' | 'expired' | 'not_required' | string;
   decidedBy: string | null;
   decidedAt: string | null;
+  remediationStatus?: 'succeeded' | 'failed' | 'dispatched' | 'skipped' | string | null;
+  remediationCommandId?: string | null;
+  remediationOutput?: string | null;
+  remediationAt?: string | null;
   telegramMessageId: number | null;
   resolvedAt: string | null;
   createdAt: string;

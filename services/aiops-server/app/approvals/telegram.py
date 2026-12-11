@@ -222,14 +222,14 @@ class TelegramHITLService:
         self._last_update_id: int = 0
         self._polling_task: asyncio.Task[None] | None = None
         self._stop_event: asyncio.Event | None = None
-        self._on_decision: Callable[[ApprovalRecord], Awaitable[None]] | None = None
+        self._on_decision: Callable[[ApprovalRecord], Awaitable[tuple[int, dict[str, Any] | None] | None]] | None = None
         self._on_decision_fallback: Callable[[str, str, str], Awaitable[tuple[int, dict[str, Any] | None]]] | None = None
         self._on_chat_message: Callable[[TelegramChatMessage], Awaitable[str]] | None = None
 
     def set_decision_hooks(
         self,
         *,
-        on_decision: Callable[[ApprovalRecord], Awaitable[None]] | None = None,
+        on_decision: Callable[[ApprovalRecord], Awaitable[tuple[int, dict[str, Any] | None] | None]] | None = None,
         on_decision_fallback: Callable[[str, str, str], Awaitable[tuple[int, dict[str, Any] | None]]] | None = None,
     ) -> None:
         """Attach optional async persistence callbacks invoked when admin approves/rejects."""
@@ -949,15 +949,71 @@ class TelegramHITLService:
             if owns_client:
                 await client.aclose()
 
-    async def _send_chat_note(self, text: str) -> None:
+    def _format_decision_note(
+        self,
+        *,
+        decision: str,
+        approval_id: str,
+        alert_name: str | None = None,
+        server_id: str | None = None,
+        action_id: str | None = None,
+        db_incident: dict[str, Any] | None = None,
+    ) -> str:
+        is_vi = self.bot_language == "vi"
+        approved = decision.lower() == "approved"
+        icon = "✅" if approved else "❌"
+        header = (
+            f"{icon} Đã lưu quyết định {decision.upper()} vào database."
+            if is_vi
+            else f"{icon} Decision recorded: {decision.upper()}."
+        )
+        lines = [header, f"• {'Mã duyệt' if is_vi else 'Approval ID'}: {approval_id}"]
+        resolved_alert = alert_name or (db_incident.get("alertName") if isinstance(db_incident, dict) else None)
+        resolved_server = server_id or (db_incident.get("serverId") if isinstance(db_incident, dict) else None)
+        resolved_action = action_id or (db_incident.get("recommendedActionId") if isinstance(db_incident, dict) else None)
+        if resolved_alert:
+            lines.append(
+                f"• {'Cảnh báo' if is_vi else 'Alert'}: {resolved_alert}"
+                + (f" ({resolved_server})" if resolved_server else "")
+            )
+        if resolved_action:
+            lines.append(f"• {'Hành động' if is_vi else 'Action'}: {resolved_action}")
+
+        if approved and isinstance(db_incident, dict):
+            rem_status = str(db_incident.get("remediationStatus") or "").strip().lower()
+            rem_cmd = str(db_incident.get("remediationCommandId") or "").strip()
+            rem_out = str(db_incident.get("remediationOutput") or "").strip()
+            if rem_status:
+                status_map_vi = {
+                    "succeeded": "🚀 Thực thi thành công",
+                    "dispatched": "⏳ Đã gửi lệnh AWS SSM (đang chạy)",
+                    "failed": "⚠️ Thực thi thất bại",
+                    "skipped": "ℹ️ Không chạy tự động",
+                }
+                status_map_en = {
+                    "succeeded": "🚀 Execution succeeded",
+                    "dispatched": "⏳ Dispatched via AWS SSM (in progress)",
+                    "failed": "⚠️ Execution failed",
+                    "skipped": "ℹ️ Skipped (manual action)",
+                }
+                label = (status_map_vi if is_vi else status_map_en).get(rem_status, rem_status)
+                lines.append(f"• {'Kết quả xử lý' if is_vi else 'Remediation'}: {label}")
+            if rem_cmd:
+                lines.append(f"• SSM Command ID: {rem_cmd}")
+            if rem_out:
+                lines.append(f"• {'Chi tiết' if is_vi else 'Output'}: {self._compact_text(rem_out, 360)}")
+        return "\n".join(lines)
+
+    async def _send_chat_note(self, text: str, chat_id: str | None = None) -> None:
         """Send a short non-fatal confirmation message to the configured admin chat."""
         if not self.is_bot_configured:
             return
         url = f"https://api.telegram.org/bot{self.bot_token}/sendMessage"
         owns_client = self._client is None
         client = self._client or httpx.AsyncClient(timeout=10.0)
+        target_chat = (chat_id or "").strip() or self.admin_chat_id
         try:
-            await client.post(url, json={"chat_id": self.admin_chat_id, "text": text[:1000]})
+            await client.post(url, json={"chat_id": target_chat, "text": text[:1500]})
         except httpx.HTTPError:
             pass
         finally:
@@ -1127,18 +1183,25 @@ class TelegramHITLService:
             try:
                 record = self.process_callback(cb_payload)
                 processed.append(record)
+                db_incident: dict[str, Any] | None = None
                 if self._on_decision is not None:
-                    await self._on_decision(record)
+                    hook_res = await self._on_decision(record)
+                    if isinstance(hook_res, tuple) and len(hook_res) == 2 and isinstance(hook_res[1], dict):
+                        db_incident = hook_res[1]
                 await self.answer_callback_query(
                     cb_payload.callback_id,
                     f"Recorded: {record.status.value.upper()} ({record.approval_id})",
                 )
-                icon = "✅" if record.status == ApprovalStatus.APPROVED else "❌"
                 await self._send_chat_note(
-                    f"{icon} Đã lưu quyết định {record.status.value.upper()} vào database.\n"
-                    f"• Approval ID: {record.approval_id}\n"
-                    f"• Alert: {record.alert_name} ({record.server_id})\n"
-                    f"• Action: {record.proposed_action_id or 'manual-review'}"
+                    self._format_decision_note(
+                        decision=record.status.value,
+                        approval_id=record.approval_id,
+                        alert_name=record.alert_name,
+                        server_id=record.server_id,
+                        action_id=record.proposed_action_id,
+                        db_incident=db_incident,
+                    ),
+                    chat_id=cb_payload.chat_id,
                 )
             except KeyError as exc:
                 handled_fallback = False
@@ -1147,8 +1210,7 @@ class TelegramHITLService:
                     if (
                         len(parts) >= 2
                         and parts[0] in {"approve", "reject"}
-                        and str(cb_payload.chat_id).strip() == self.admin_chat_id
-                        and str(cb_payload.user_id).strip() == self.admin_chat_id
+                        and self._is_authorized_actor(cb_payload.chat_id, cb_payload.user_id)
                         and cb_payload.callback_id not in self._processed_callbacks
                     ):
                         decision_str = "approved" if parts[0] == "approve" else "rejected"
@@ -1165,15 +1227,13 @@ class TelegramHITLService:
                                 cb_payload.callback_id,
                                 f"Recorded in DB: {decision_str.upper()} ({approval_id})",
                             )
-                            icon = "✅" if decision_str == "approved" else "❌"
-                            alert_label = (
-                                f"\n• Alert: {db_incident.get('alertName')} ({db_incident.get('serverId')})"
-                                if isinstance(db_incident, dict) and db_incident.get("alertName")
-                                else ""
-                            )
                             await self._send_chat_note(
-                                f"{icon} Đã lưu quyết định {decision_str.upper()} vào database.\n"
-                                f"• Approval ID: {approval_id}{alert_label}"
+                                self._format_decision_note(
+                                    decision=decision_str,
+                                    approval_id=approval_id,
+                                    db_incident=db_incident,
+                                ),
+                                chat_id=cb_payload.chat_id,
                             )
                         elif status_code == 409:
                             handled_fallback = True

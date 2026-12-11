@@ -31,6 +31,7 @@ locals {
   eligibility_value          = var.deployment_id
   config_document_name       = "InfraPulse-${var.deployment_id}-Configure"
   decommission_document_name = "InfraPulse-${var.deployment_id}-Decommission"
+  remediate_document_name    = "InfraPulse-${var.deployment_id}-Remediate"
   linux_preset_name          = "/infrapulse/${var.deployment_id}/presets/linux"
   windows_preset_name        = "/infrapulse/${var.deployment_id}/presets/windows"
 }

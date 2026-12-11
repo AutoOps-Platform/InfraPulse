@@ -6,8 +6,10 @@ import { NestFactory } from '@nestjs/core';
 import { AppModule } from './app/app.module.js';
 import { SafeLogger } from './app/common/errors.js';
 import { installHttpBoundary, installOpenApi } from './app/common/http.js';
+import { AiopsRemediationService } from './app/modules/aiops-incidents/services/aiops-remediation.service.js';
 import { MetricVerifier } from './app/modules/onboarding/services/metric-verifier.service.js';
 import { ServersService } from './app/modules/servers/services/servers.service.js';
+import { SslTargetsService } from './app/modules/ssl-targets/services/ssl-targets.service.js';
 import { loadConfig, validateAwsConfig, type ManagementConfig } from './config/app.config.js';
 import { AwsModule } from './integrations/aws/aws.module.js';
 import {
@@ -44,10 +46,13 @@ export async function createManagementApp(
     { bodyParser: false, logger: false, abortOnError: false },
   );
 
+  const remediation = app.get(AiopsRemediationService);
+  remediation.setSslTargets(app.get(SslTargetsService));
   if (qualified) {
     const servers = app.get(ServersService);
     servers.setBootstrapAssets(qualified.assets);
     servers.setAwsPort(qualified.aws);
+    remediation.setAwsPort(qualified.aws);
   }
   installHttpBoundary(app, config);
   installOpenApi(app);

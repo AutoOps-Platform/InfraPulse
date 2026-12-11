@@ -226,6 +226,35 @@ export type PublishBootstrapArtifactResult =
   | { kind: 'Known'; url: string; expiresAt: Date }
   | { kind: 'Denied' | 'Error'; code: AwsErrorCode };
 
+export const REMEDIATION_SSM_ACTIONS = [
+  'cleanup-temp-directory',
+  'rotate-noncritical-logs',
+  'restart-approved-container',
+  'collect-container-diagnostics',
+  'restart-approved-service',
+] as const;
+
+export type RemediationSsmAction = (typeof REMEDIATION_SSM_ACTIONS)[number];
+
+export interface RemediationCommandInput {
+  serverId: string;
+  enrollmentId: string;
+  nodeId: string;
+  platform: Platform;
+  actionId: RemediationSsmAction;
+  targetName: string;
+  incidentId: string;
+}
+
+export type RemediationCommandResult =
+  | {
+      kind: 'Executed';
+      status: 'succeeded' | 'failed' | 'dispatched';
+      commandId: string;
+      output: string;
+    }
+  | { kind: 'Error'; code: AwsErrorCode; message: string };
+
 export interface AwsPort extends AgentCommandPort {
   readonly createActivation: (
     intent: ActivationIntent,
@@ -261,6 +290,10 @@ export interface AwsPort extends AgentCommandPort {
     signal: AbortSignal,
   ) => Promise<PublishBootstrapArtifactResult>;
   readonly deleteBootstrapArtifact: (key: string, signal: AbortSignal) => Promise<MutationResult>;
+  readonly executeRemediation?: (
+    input: RemediationCommandInput,
+    signal: AbortSignal,
+  ) => Promise<RemediationCommandResult>;
 }
 
 export const terminalCommand = (o: CommandObservation | null): boolean =>
