@@ -1,5 +1,6 @@
 import {
   GetCommandInvocationCommand,
+  ListCommandInvocationsCommand,
   ListTagsForResourceCommand,
   SendCommandCommand,
 } from '@aws-sdk/client-ssm';
@@ -109,6 +110,18 @@ describe('AwsSsmRemediationAdapter & AiopsRemediationService', () => {
           ],
         };
       }
+      if (cmd instanceof ListCommandInvocationsCommand) {
+        return {
+          CommandInvocations: [
+            {
+              CommandId: COMMAND_ID,
+              InstanceId: NODE_ID,
+              Status: 'Success',
+              CommandPlugins: [{ Name: 'remediateLinux', Status: 'Success' }],
+            },
+          ],
+        };
+      }
       if (cmd instanceof GetCommandInvocationCommand) {
         return {
           Status: 'Success',
@@ -128,7 +141,7 @@ describe('AwsSsmRemediationAdapter & AiopsRemediationService', () => {
       mutation: { send: mutationSend },
       read: { send: readSend },
     };
-    const adapter = new AwsSsmRemediationAdapter(AWS_CONFIG, clients);
+    const adapter = new AwsSsmRemediationAdapter(AWS_CONFIG, clients, 10);
     const prisma = {
       managedNodeBinding: {
         findFirst: vi.fn(async () => ({

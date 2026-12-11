@@ -1,10 +1,12 @@
 import {
   GetCommandInvocationCommand,
+  ListCommandInvocationsCommand,
   ListTagsForResourceCommand,
   SendCommandCommand,
 } from '@aws-sdk/client-ssm';
 import type { AwsConfig } from '../../config/app.config.js';
 import {
+  asArray,
   asRecord,
   fail,
   isNodeId,
@@ -24,6 +26,8 @@ import {
 const TARGET_NAME_RE = /^[A-Za-z0-9._-]{0,64}$/;
 const POLL_INTERVAL_MS = 1500;
 const MAX_POLL_MS = 18_000;
+const TRANSIENT_POLL_ERRORS = new Set(['InvocationDoesNotExist', 'InvalidPluginName']);
+const TERMINAL_FAILED = new Set(['Failed', 'Cancelled', 'TimedOut', 'Cancelling']);
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
@@ -68,7 +72,32 @@ export class AwsSsmRemediationAdapter {
   constructor(
     private readonly config: AwsConfig,
     private readonly clients: AwsClients,
+    private readonly pollIntervalMs = POLL_INTERVAL_MS,
   ) {}
+
+  private async readPluginOutput(
+    commandId: string,
+    nodeId: string,
+    pluginName: string,
+    fallbackOutput: unknown,
+    status: string,
+    signal: AbortSignal,
+  ): Promise<string> {
+    try {
+      const inv = await sendAws(
+        this.clients.read,
+        new GetCommandInvocationCommand({
+          CommandId: commandId,
+          InstanceId: nodeId,
+          PluginName: pluginName,
+        }),
+        signal,
+      );
+      return formatInvocationOutput(inv.StandardOutputContent, inv.StandardErrorContent, status);
+    } catch {
+      return formatInvocationOutput(fallbackOutput, '', status);
+    }
+  }
 
   readonly executeRemediation = async (
     input: RemediationCommandInput,
@@ -129,47 +158,57 @@ export class AwsSsmRemediationAdapter {
         const pluginName = input.platform === 'linux' ? 'remediateLinux' : 'remediateWindows';
         const deadline = Date.now() + MAX_POLL_MS;
         while (!s.aborted && Date.now() < deadline) {
-          await sleep(POLL_INTERVAL_MS, s);
+          await sleep(this.pollIntervalMs, s);
           if (s.aborted) break;
           try {
-            const inv = await sendAws(
+            const listed = await sendAws(
               this.clients.read,
-              new GetCommandInvocationCommand({
+              new ListCommandInvocationsCommand({
                 CommandId: commandId,
                 InstanceId: input.nodeId,
-                PluginName: pluginName,
+                Details: true,
               }),
               s,
             );
-            const status = typeof inv.Status === 'string' ? inv.Status : 'Unknown';
-            if (status === 'Success') {
-              return {
-                kind: 'Executed',
-                status: 'succeeded',
+            const invocations = asArray(listed.CommandInvocations ?? [], 5).map(asRecord);
+            if (invocations.length === 0) continue;
+
+            const inv = invocations[0];
+            const invStatus = typeof inv.Status === 'string' ? inv.Status : 'Unknown';
+            const plugins = Array.isArray(inv.CommandPlugins)
+              ? inv.CommandPlugins.map(asRecord)
+              : [];
+            const targetPlugin = plugins.find((p) => p.Name === pluginName);
+            const pluginStatus =
+              typeof targetPlugin?.Status === 'string' ? targetPlugin.Status : '';
+
+            if (pluginStatus === 'Success' || invStatus === 'Success') {
+              const output = await this.readPluginOutput(
                 commandId,
-                output: formatInvocationOutput(
-                  inv.StandardOutputContent,
-                  inv.StandardErrorContent,
-                  status,
-                ),
-              };
+                input.nodeId,
+                pluginName,
+                targetPlugin?.Output,
+                'Success',
+                s,
+              );
+              return { kind: 'Executed', status: 'succeeded', commandId, output };
             }
-            if (['Failed', 'Cancelled', 'TimedOut', 'Cancelling'].includes(status)) {
-              return {
-                kind: 'Executed',
-                status: 'failed',
+            if (TERMINAL_FAILED.has(pluginStatus) || TERMINAL_FAILED.has(invStatus)) {
+              const finalStatus = TERMINAL_FAILED.has(pluginStatus) ? pluginStatus : invStatus;
+              const output = await this.readPluginOutput(
                 commandId,
-                output: formatInvocationOutput(
-                  inv.StandardOutputContent,
-                  inv.StandardErrorContent,
-                  status,
-                ),
-              };
+                input.nodeId,
+                pluginName,
+                targetPlugin?.Output,
+                finalStatus,
+                s,
+              );
+              return { kind: 'Executed', status: 'failed', commandId, output };
             }
           } catch (err) {
             const name = err && typeof err === 'object' ? (err as { name?: unknown }).name : '';
-            if (name === 'InvocationDoesNotExist') continue;
-            throw err;
+            if (typeof name === 'string' && TRANSIENT_POLL_ERRORS.has(name)) continue;
+            // Command was already sent; keep polling until deadline rather than misreporting send failure.
           }
         }
 
