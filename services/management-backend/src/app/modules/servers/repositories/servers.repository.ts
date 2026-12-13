@@ -113,15 +113,7 @@ export class ServersRepository {
     await tx.decommissionProtocol.deleteMany({ where: { attempt: { server_id: id } } });
     await tx.onboardingRequestReceipt.deleteMany({ where: { attempt: { server_id: id } } });
     await tx.onboardingAttempt.deleteMany({ where: { server_id: id } });
-    await tx.agentProvisioningReceipt.deleteMany({ where: { agent: { server_id: id } } });
-    await tx.apiCredential.updateMany({
-      where: { agent: { server_id: id }, rotated_from_id: { not: null } },
-      data: { rotated_from_id: null },
-    });
-    await tx.apiCredential.deleteMany({ where: { agent: { server_id: id } } });
-    await tx.agent.deleteMany({ where: { server_id: id } });
     await tx.serverGroupMember.deleteMany({ where: { server_id: id } });
-    await tx.serverProfile.deleteMany({ where: { server_id: id } });
     await tx.server.delete({ where: { id } });
     return existing;
   }
