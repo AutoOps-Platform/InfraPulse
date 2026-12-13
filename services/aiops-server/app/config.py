@@ -112,6 +112,10 @@ class AIOpsSettings(BaseSettings if _HAS_PYDANTIC_SETTINGS else BaseModel):  # t
     AWS_SESSION_TOKEN: SecretStr = Field(default=SecretStr(""))
     AMP_TIMEOUT_SECONDS: float = Field(default=10.0, gt=0.0, le=60.0)
 
+    # Grafana Loki Internal Query Settings (Centralized Logs)
+    LOKI_ENDPOINT: str = ""
+    LOKI_TIMEOUT_SECONDS: float = Field(default=8.0, gt=0.0, le=60.0)
+
     # Management Backend Live Inventory & SSL Context Settings (P1.1)
     MANAGEMENT_API_BASE_URL: str = ""
     MANAGEMENT_API_TOKEN: SecretStr = Field(default=SecretStr(""))

@@ -114,7 +114,7 @@ resource "aws_iam_role_policy" "hybrid_node" {
         Sid       = "ExactPresetReads"
         Effect    = "Allow"
         Action    = ["ssm:GetParameter", "ssm:GetParameters"]
-        Resource  = local.approved_preset_arns
+        Resource  = concat(local.approved_preset_arns, local.loki_enabled ? [var.loki.push_token_param_arn] : [])
         Condition = local.regional_condition
       },
       {

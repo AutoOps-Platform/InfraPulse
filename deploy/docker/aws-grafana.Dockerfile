@@ -26,6 +26,7 @@ COPY --from=backend --chown=472:472 --chmod=0755 /out/gpx_infrapulse_linux_amd64
 COPY apps/grafana-app/provisioning/app.yaml /etc/infrapulse-aws-provisioning/plugins/app.yaml
 COPY apps/grafana-app/provisioning/inventory.yml /etc/infrapulse-aws-provisioning/datasources/inventory.yml
 COPY observability/grafana/provisioning/datasources/amp.yml /etc/infrapulse-aws-provisioning/datasources/amp.yml
+COPY observability/grafana/provisioning/datasources/loki.yml /etc/infrapulse-aws-provisioning/datasources/loki.yml
 COPY observability/grafana/provisioning/dashboards/providers.yml /etc/infrapulse-aws-provisioning/dashboards/providers.yml
 COPY observability/grafana/provisioning/alerting/ /etc/infrapulse-aws-provisioning/alerting/
 USER 472:472

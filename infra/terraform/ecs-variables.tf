@@ -156,11 +156,11 @@ variable "ecs_kms_key_arns" {
 
   validation {
     condition = alltrue([
-      for role, arn in var.ecs_kms_key_arns : contains(["management", "grafana", "aiops"], role) && can(regex(
+      for role, arn in var.ecs_kms_key_arns : contains(["management", "grafana", "aiops", "loki"], role) && can(regex(
         "^arn:aws:kms:${var.aws_region}:${var.aws_account_id}:key/([a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}|mrk-[a-f0-9]{32})$", arn
       ))
     ])
-    error_message = "Use same-region, same-account KMS key ARNs (not aliases) keyed by management, grafana, or aiops."
+    error_message = "Use same-region, same-account KMS key ARNs (not aliases) keyed by management, grafana, aiops, or loki."
   }
 }
 
@@ -257,5 +257,32 @@ variable "aiops" {
       )
     )
     error_message = "When aiops.enabled is true, supply a lowercase sha256 image_digest, valid provider/mode values, and same-account SSM parameter ARNs under /infrapulse/<deployment>/aiops/ for webhook_secret, internal_api_key, telegram_bot_token, telegram_chat_id, and at least one LLM API key (deepseek or gemini)."
+  }
+}
+
+variable "loki" {
+  description = "Optional dedicated ECS service for Grafana Loki (single-binary TSDB v13 backed by S3) with an authenticated push gateway."
+  type = object({
+    enabled              = bool
+    push_domain          = optional(string)
+    push_token_param_arn = optional(string)
+    loki_image           = optional(string, "grafana/loki:3.4.2@sha256:58a6c186ce78ba04d58bfe2a927eff296ba733a430df09645d56cdc158f3ba08")
+    gateway_image        = optional(string, "nginx:1.27-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10")
+    retention_hours      = optional(number, 168)
+  })
+  default = {
+    enabled = false
+  }
+  nullable = false
+
+  validation {
+    condition = !var.loki.enabled || (
+      try(can(regex("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$", var.loki.push_domain)), false) &&
+      try(can(regex("^arn:aws:ssm:${var.aws_region}:${var.aws_account_id}:parameter/infrapulse/${var.deployment_id}/loki/[A-Za-z0-9_][A-Za-z0-9_.-]*$", var.loki.push_token_param_arn)), false) &&
+      try(trimspace(var.loki.loki_image) != "", false) &&
+      try(trimspace(var.loki.gateway_image) != "", false) &&
+      try(var.loki.retention_hours >= 24 && var.loki.retention_hours <= 2160 && floor(var.loki.retention_hours) == var.loki.retention_hours, false)
+    )
+    error_message = "When loki.enabled is true, supply a valid lowercase push_domain, a same-account SSM parameter ARN under /infrapulse/<deployment>/loki/, non-empty images, and integer retention_hours between 24 and 2160."
   }
 }

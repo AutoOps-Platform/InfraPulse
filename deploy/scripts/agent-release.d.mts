@@ -4,6 +4,7 @@ export interface ReleaseSigner { subject: string; certificateSha256: string }
 export interface ReleaseArtifact { version: string; url: string; sha256: string; signer: ReleaseSigner | null }
 export interface AlloyReleaseArtifact { version: string; url: string; sha256: string }
 export interface AmpTargetConfig { workspaceId: string; region: 'ap-southeast-1'; remoteWriteUrl: string }
+export interface LokiTargetConfig { pushUrl: string }
 export interface ReleasePlugin {
   plugin: 'cpu' | 'mem' | 'disk' | 'net' | 'Processor' | 'Memory' | 'LogicalDisk' | 'Network Interface';
   resources: (NativeResource & { selector: string })[];
@@ -15,6 +16,7 @@ export interface PlatformRelease {
   helper: ReleaseArtifact;
   alloy: AlloyReleaseArtifact;
   amp: AmpTargetConfig;
+  loki?: LokiTargetConfig;
   configuration: { plugins: ReleasePlugin[] };
   metrics: MetricSpec[];
   parameter: { name: string; version: number; tier: 'Standard' | 'Advanced'; sha256: string };

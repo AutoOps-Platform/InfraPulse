@@ -537,6 +537,32 @@ class SaSaAgent:
                 mcp_tool_summaries.append(ctx_res.formatted_context)
             executed_tools.append("get_server_context")
 
+        # 2b. Centralized Loki Logs context for VM & Container incidents when Loki is configured
+        loki_client = getattr(self.mcp_tools, "loki_client", None)
+        if (
+            alert.domain in {"container", "vm"}
+            and alert.server_id
+            and alert.server_id != "unknown-server"
+            and loki_client is not None
+            and getattr(loki_client, "is_configured", False)
+            and hasattr(self.mcp_tools, "query_loki_logs")
+        ):
+            log_source = (
+                "docker"
+                if alert.domain == "container"
+                else ("windows" if (alert.platform or "").lower() == "windows" else "systemd")
+            )
+            loki_res = await self.mcp_tools.query_loki_logs(
+                server_id=alert.server_id,
+                source=log_source,
+                container=alert.labels.get("container"),
+                window_minutes=15,
+                limit=30,
+            )
+            executed_tools.append("query_loki_logs")
+            if loki_res.formatted_context:
+                mcp_tool_summaries.append(loki_res.formatted_context)
+
         # 3. Multi-stage RAG runbook search
         rag_terms: list[str] = [
             alert.alert_name,

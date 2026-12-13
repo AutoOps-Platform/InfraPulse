@@ -7,6 +7,7 @@ const ROOT = new URL('../../', import.meta.url);
 const OUT = 'deploy/generated/cloudwatch/';
 const INPUT = 'observability/grafana/dashboards/infrapulse/';
 const AMP = { type: 'grafana-amazonprometheus-datasource', uid: 'infrapulse-amp' };
+const LOKI = { type: 'loki', uid: 'infrapulse-loki' };
 const INVENTORY = { type: 'infrapulse-inventory-datasource', uid: 'infrapulse-inventory' };
 const fail = code => { throw Error(code); };
 const encode = value => JSON.stringify(value, null, 2) + '\n';
@@ -58,6 +59,18 @@ const rowPanel = (id, title, y, collapsed = false, panels = []) => ({
 const prom = (refId, expr, legendFormat = '', instant = false, extra = {}) => ({
   datasource: AMP, refId, expr, legendFormat, range: !instant, instant, interval: '60s', editorMode: 'code', ...extra,
 });
+function logsPanel(id, title, gridPos, expr, description = '') {
+  return {
+    id, type: 'logs', title, datasource: LOKI, gridPos,
+    ...(description ? { description } : {}),
+    targets: [{ datasource: LOKI, refId: 'A', expr, queryType: 'range', maxLines: 200 }],
+    options: {
+      showTime: true, showLabels: true, showCommonLabels: false,
+      wrapLogMessage: true, prettifyLogMessage: false, enableLogDetails: true,
+      dedupStrategy: 'none', sortOrder: 'Descending',
+    },
+  };
+}
 const containerStateMappings = [{
   type: 'value',
   options: {
@@ -573,6 +586,11 @@ function linuxDashboard(source, targetRelease) {
         prom('B', `node_sockstat_UDP_inuse{${SEL}}`, 'IPv4 UDP In-Use Sockets'),
       ], { unit: 'short', min: 0, fillOpacity: 20, legend: nefTableLegend }),
     ]),
+
+    // Row 6: Centralized Logs (Grafana Loki)
+    rowPanel(300, 'Logs Tập trung (Loki)', 35, false),
+    logsPanel(301, 'Systemd & Kernel Warning/Error Logs', { x: 0, y: 36, w: 12, h: 10 }, '{server_id="${binding.server_id}",job="systemd"}', 'Log hệ thống (Warning/Error/Critical) thu từ systemd journal qua Grafana Alloy.'),
+    logsPanel(302, 'Docker Container Logs', { x: 12, y: 36, w: 12, h: 10 }, '{server_id="${binding.server_id}",job="docker"}', 'Log stdout/stderr của các Docker container chạy trên máy chủ này.'),
   ];
 
   return { result: dashboard(source, panels, detailVariables('linux')), metrics: targetRelease.metrics };
@@ -714,6 +732,10 @@ function windowsDashboard(source, targetRelease) {
     tsPanel(7, 'Processor Queue Length', { x: 12, y: 61, w: 12, h: 9 }, [
       prom('A', `windows_system_processor_queue_length{${SEL}}`, 'CPU Queue Length'),
     ], { unit: 'short', min: 0, fillOpacity: 25, lineWidth: 1, legend: listLegend }),
+
+    // Band 9 (y=70..81) — Windows Event Logs (Grafana Loki)
+    rowPanel(300, 'Logs Tập trung (Loki)', 70, false),
+    logsPanel(301, 'Windows Event Logs (Warning / Error / Critical)', { x: 0, y: 71, w: 24, h: 10 }, '{server_id="${binding.server_id}",job="windows"}', 'Sự kiện System & Application mức Warning/Error/Critical thu từ Windows Event Log qua Grafana Alloy.'),
   ];
 
   return { result: dashboard(source, panels, detailVariables('windows')), metrics: targetRelease.metrics };
@@ -1019,6 +1041,8 @@ function containerDetailDashboard(source) {
       unit: 'Bps', fillOpacity: 25, lineWidth: 2, legend: listLegend,
       overrides: [override('Read', fixedColor('#6ED0E0')), override('Write', fixedColor('#EF843C'), negY)],
     }),
+
+    logsPanel(14, 'Container Logs (Loki)', { x: 0, y: 38, w: 24, h: 11 }, '{server_id="$server_id",job="docker",container="$container"}', 'Log stdout/stderr trực tiếp của container đang chọn từ Grafana Loki.'),
   ];
 
   return dashboard(source, panels, [vmVar, containerVar]);

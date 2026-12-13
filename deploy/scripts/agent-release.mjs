@@ -59,6 +59,12 @@ function ampConfig(value) {
   if (value.region !== 'ap-southeast-1') invalid();
   if (value.remoteWriteUrl !== `https://aps-workspaces.${value.region}.amazonaws.com/workspaces/${value.workspaceId}/api/v1/remote_write`) invalid();
 }
+function lokiConfig(value) {
+  exact(value, ['pushUrl']);
+  if (typeof value.pushUrl !== 'string' || value.pushUrl.length > 512 || value.pushUrl.includes('..')) invalid();
+  let url; try { url = new URL(value.pushUrl); } catch { invalid(); }
+  if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash || url.pathname !== '/loki/api/v1/push') invalid();
+}
 const linuxInputs = {
   cpu: { node_cpu_seconds_total: ['Count', 'counter'] },
   mem: { node_memory_MemAvailable_bytes: ['Bytes', 'gauge'] },
@@ -223,6 +229,58 @@ function alloyRiverConfig(platform, release) {
       '}',
       '}',
       '}',
+      ...(release.loki ? [
+        'discovery.docker "logs" {',
+        'host = "unix:///var/run/docker.sock"',
+        '}',
+        'discovery.relabel "docker_logs" {',
+        'targets = discovery.docker.logs.targets',
+        'rule {',
+        'source_labels = ["__meta_docker_container_name"]',
+        'regex = "/?(.*)"',
+        'target_label = "container"',
+        '}',
+        '}',
+        'loki.source.docker "containers" {',
+        'host = "unix:///var/run/docker.sock"',
+        'targets = discovery.relabel.docker_logs.output',
+        'labels = { job = "docker" }',
+        'forward_to = [loki.write.central.receiver]',
+        '}',
+        'loki.relabel "journal" {',
+        'forward_to = []',
+        'rule {',
+        'source_labels = ["__journal_priority"]',
+        'regex = "^[0-4]$"',
+        'action = "keep"',
+        '}',
+        'rule {',
+        'source_labels = ["__journal__systemd_unit"]',
+        'target_label = "unit"',
+        '}',
+        'rule {',
+        'source_labels = ["__journal_priority_keyword"]',
+        'target_label = "level"',
+        '}',
+        '}',
+        'loki.source.journal "systemd" {',
+        'max_age = "12h"',
+        'relabel_rules = loki.relabel.journal.rules',
+        'labels = { job = "systemd" }',
+        'forward_to = [loki.write.central.receiver]',
+        '}',
+        'loki.write "central" {',
+        'external_labels = {',
+        'server_id = "${ServerId}",',
+        'managed_node_id = "${ManagedNodeId}",',
+        'platform = "linux",',
+        '}',
+        'endpoint {',
+        `url = "${release.loki.pushUrl}"`,
+        'bearer_token_file = "/var/lib/infrapulse-agent/loki-token"',
+        '}',
+        '}',
+      ] : []),
       '',
     ].join('\n');
   }
@@ -270,6 +328,32 @@ function alloyRiverConfig(platform, release) {
     '    }',
     '  }',
     '}',
+    ...(release.loki ? [
+      '',
+      'loki.source.windowsevent "system" {',
+      '  eventlog_name = "System"',
+      '  xpath_query   = "*[System[(Level=1 or Level=2 or Level=3)]]"',
+      '  labels        = { job = "windows", channel = "System" }',
+      '  forward_to    = [loki.write.central.receiver]',
+      '}',
+      'loki.source.windowsevent "application" {',
+      '  eventlog_name = "Application"',
+      '  xpath_query   = "*[System[(Level=1 or Level=2 or Level=3)]]"',
+      '  labels        = { job = "windows", channel = "Application" }',
+      '  forward_to    = [loki.write.central.receiver]',
+      '}',
+      'loki.write "central" {',
+      '  external_labels = {',
+      '    server_id       = "${ServerId}",',
+      '    managed_node_id = "${ManagedNodeId}",',
+      '    platform        = "windows",',
+      '  }',
+      '  endpoint {',
+      `    url               = "${release.loki.pushUrl}"`,
+      '    bearer_token_file = "C:/ProgramData/InfraPulse/loki-token"',
+      '  }',
+      '}',
+    ] : []),
     '',
   ].join('\n');
 }
@@ -293,11 +377,13 @@ export function decodeAgentRelease(value) {
   if (!value.platforms || typeof value.platforms !== 'object' || Array.isArray(value.platforms) || Object.getPrototypeOf(value.platforms) !== Object.prototype
     || Object.keys(value.platforms).some(p => !['linux', 'windows'].includes(p))) invalid();
   for (const [platform, p] of Object.entries(value.platforms)) {
-    exact(p, ['revision', 'ssm', 'helper', 'alloy', 'amp', 'configuration', 'metrics', 'parameter']);
+    const baseKeys = ['revision', 'ssm', 'helper', 'alloy', 'amp', 'configuration', 'metrics', 'parameter'];
+    exact(p, Object.hasOwn(p, 'loki') ? [...baseKeys, 'loki'] : baseKeys);
     text(p.revision, hash); artifact(p.ssm, platform, false); artifact(p.helper, platform, true);
     if (p.ssm.version !== '3.3.5828.0') invalid();
     alloyArtifact(p.alloy, platform);
     ampConfig(p.amp);
+    if (p.loki) lokiConfig(p.loki);
     configuration(p, platform);
     exact(p.parameter, ['name', 'version', 'tier', 'sha256']);
     if (p.parameter.name !== `/infrapulse/lab-20261118/presets/${platform}` || !Number.isSafeInteger(p.parameter.version) || p.parameter.version < 1 || p.parameter.version > 1000000 || !['Standard', 'Advanced'].includes(p.parameter.tier)) invalid();

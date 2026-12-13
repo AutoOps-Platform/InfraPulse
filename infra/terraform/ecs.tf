@@ -85,6 +85,7 @@ locals {
       INFRAPULSE_ASSERTION_CONTEXT              = var.ecs_runtime.grafana_context
       INFRAPULSE_ASSERTION_KEY_FILE             = "/run/secrets/assertion-key"
       INFRAPULSE_AIOPS_WEBHOOK_URL              = local.aiops_enabled ? "http://${aws_instance.central.private_ip}:8001/api/v1/webhooks/grafana" : "http://127.0.0.1:8001/api/v1/webhooks/grafana"
+      INFRAPULSE_LOKI_URL                       = local.loki_enabled ? local.loki_internal_url : "http://127.0.0.1:3100"
     }
     aiops = {
       AIOPS_ENV                      = "production"
@@ -103,6 +104,7 @@ locals {
       AIOPS_RUNTIME_SETTINGS_PARAM   = local.aiops_runtime_settings_param_name
       AWS_REGION                     = var.aws_region
       AMP_ENDPOINT                   = local.amp_endpoint
+      LOKI_ENDPOINT                  = local.loki_enabled ? local.loki_internal_url : ""
       MANAGEMENT_API_BASE_URL        = "http://${aws_instance.central.private_ip}:3001"
       MANAGEMENT_API_TOKEN_FILE      = "/run/secrets/aiops-internal-api-key"
       TELEGRAM_POLLING_ENABLED       = tostring(var.aiops.telegram_polling_enabled)
@@ -118,7 +120,7 @@ locals {
     management = {
       uid            = "10002:10002"
       cpu            = 384
-      memory         = 352
+      memory         = 384
       container_port = 3000
       host_port      = 3001
       start_period   = 40
@@ -126,7 +128,7 @@ locals {
     }
     grafana = {
       uid            = "472:472"
-      cpu            = 896
+      cpu            = 768
       memory         = 768
       container_port = 3000
       host_port      = 3000
@@ -136,8 +138,8 @@ locals {
     }, local.aiops_enabled ? {
     aiops = {
       uid            = "10003:10003"
-      cpu            = 512
-      memory         = 320
+      cpu            = 384
+      memory         = 384
       container_port = 8001
       host_port      = 8001
       start_period   = 30

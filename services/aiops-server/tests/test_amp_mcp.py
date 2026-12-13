@@ -676,6 +676,7 @@ async def test_query_logs_schema_and_tool_registry_listing() -> None:
         "reprobe_ssl_target",
         "search_runbook",
         "query_logs",
+        "query_loki_logs",
     }
 
     query_logs_props = set(tools["query_logs"].input_schema["properties"].keys())

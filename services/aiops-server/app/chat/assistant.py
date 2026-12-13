@@ -314,6 +314,55 @@ _AGENT_TOOLS: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "query_loki_logs",
+            "description": (
+                "Query centralized Docker container logs, Linux systemd/kernel warning & error logs, "
+                "or Windows Event Logs from Grafana Loki. Accepts either a friendly VM name (e.g. `linux-01`) "
+                "or UUID `server_id`, optional container/unit name, and optional keyword filter."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "server_id": {
+                        "type": "string",
+                        "description": "Optional VM friendly name (e.g. `linux-01`) or UUID `server_id`.",
+                    },
+                    "source": {
+                        "type": "string",
+                        "enum": ["all", "docker", "systemd", "windows"],
+                        "description": "Log source (`docker`, `systemd`, `windows`, or `all`; default `all`).",
+                    },
+                    "container": {
+                        "type": "string",
+                        "description": "Optional Docker container name (e.g. `demo-web-2`).",
+                    },
+                    "unit": {
+                        "type": "string",
+                        "description": "Optional Linux systemd unit name (e.g. `docker.service`).",
+                    },
+                    "keyword": {
+                        "type": "string",
+                        "description": "Optional case-insensitive text keyword to filter log lines (e.g. `error`, `502`, `OOM`).",
+                    },
+                    "window_minutes": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 120,
+                        "description": "Lookback window in minutes (default 30).",
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 80,
+                        "description": "Maximum number of log lines to retrieve (default 40).",
+                    },
+                },
+            },
+        },
+    },
 ]
 
 
@@ -994,7 +1043,7 @@ class SaSaAssistant:
             f"for InfraPulse (AWS SSM + Grafana Alloy + Amazon Managed Prometheus + Neon Management DB).\n"
             f"- {lang_instruction}\n"
             "- You have live read-only tools (`list_servers`, `get_server_metrics`, `query_fleet_analytics`, "
-            "`get_ssl_targets`, `list_recent_incidents`, `run_predictive_scan`, `search_runbooks`).\n"
+            "`get_ssl_targets`, `list_recent_incidents`, `run_predictive_scan`, `search_runbooks`, `query_loki_logs`).\n"
             "- Think carefully about what real data you need BEFORE answering. You may invoke multiple tools "
             "in parallel or chain follow-up tools based on what you observe:\n"
             "  * Questions about which VMs exist / online / offline / fleet overview -> call `list_servers` "
@@ -1002,6 +1051,8 @@ class SaSaAssistant:
             "  * Questions about a specific VM by name (e.g. `vm`, `vm2`) -> call `get_server_metrics`.\n"
             "  * Questions about top RAM/CPU/Disk, running Docker containers, restarts, OOM, or SSL expiry -> "
             "call `query_fleet_analytics` (and `list_servers` if mapping server UUIDs to friendly names helps).\n"
+            "  * Questions about container logs, systemd/kernel errors, Windows event errors, or crash details -> "
+            "call `query_loki_logs`.\n"
             "  * Questions about alerts, incidents, or HITL approvals -> call `list_recent_incidents`.\n"
             "  * Questions about forecasts, trends, or anomalies -> call `run_predictive_scan`.\n"
             "  * Troubleshooting, remediation, prechecks/postchecks/rollback -> call `search_runbooks`.\n"
@@ -1310,6 +1361,61 @@ class SaSaAssistant:
                         }
                         for m in matches
                     ],
+                }
+
+            elif name == "query_loki_logs":
+                raw_target = str(args.get("server_id") or "").strip()
+                resolved_id: str | None = None
+                if raw_target:
+                    clean_target = InputSanitizer.inspect_text(raw_target, field_name="server_id")
+                    resolved_id = clean_target
+                    cached = server_cache.get(clean_target.lower())
+                    if cached and cached.get("server_id"):
+                        resolved_id = str(cached["server_id"])
+                    elif not _UUID_RE.match(clean_target):
+                        ctx_res = await self.mcp_tools.get_server_context(server_id=clean_target)
+                        if ctx_res.success and isinstance(ctx_res.data, dict) and ctx_res.data.get("server_id"):
+                            resolved_id = str(ctx_res.data["server_id"])
+                            server_cache[clean_target.lower()] = dict(ctx_res.data)
+                            server_cache[resolved_id.lower()] = dict(ctx_res.data)
+
+                source = str(args.get("source") or "all").strip().lower()
+                container = str(args.get("container") or "").strip() or None
+                unit = str(args.get("unit") or "").strip() or None
+                keyword = str(args.get("keyword") or "").strip() or None
+                window_minutes = max(1, min(int(args.get("window_minutes") or 30), 120))
+                limit = max(1, min(int(args.get("limit") or 40), 80))
+
+                res = await self.mcp_tools.query_loki_logs(
+                    server_id=resolved_id,
+                    source=source,
+                    container=container,
+                    unit=unit,
+                    keyword=keyword,
+                    window_minutes=window_minutes,
+                    limit=limit,
+                )
+                tools_used.append(name)
+                logql = str(res.data.get("logql") or "")
+                if logql:
+                    _add_promql(f"LogQL: {logql}")
+                degraded_hit = res.degraded
+                entries = res.data.get("entries") or []
+                count = int(res.data.get("count") or len(entries))
+                summary = (
+                    f"Truy vấn Loki ({window_minutes}m): {count} dòng log"
+                    if res.success
+                    else f"Loki không khả dụng: {res.error or 'unconfigured'}"
+                )
+                payload = {
+                    "ok": res.success,
+                    "degraded": res.degraded,
+                    "source": res.source,
+                    "logql": logql,
+                    "window_minutes": window_minutes,
+                    "count": count,
+                    "entries": entries[:40],
+                    "error": res.error,
                 }
 
             else:

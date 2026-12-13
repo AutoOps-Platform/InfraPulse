@@ -26,6 +26,7 @@ from app.config import AIOpsSettings
 from app.guardrails.sanitizer import InputSanitizer
 from app.rag.runbook_rag import RunbookRAGPipeline
 from app.tools.amp_client import AMPClient, AMPQueryError
+from app.tools.loki_client import ALLOWED_LOG_SOURCES, LokiClient
 
 # Parameterized PromQL templates grounded in origin/main's Grafana Alloy + AMP metric contract.
 PROMQL_TEMPLATES: dict[str, str] = {
@@ -324,6 +325,8 @@ class MCPToolRegistry:
         *,
         rag_pipeline: RunbookRAGPipeline | None = None,
         amp_client: AMPClient | None = None,
+        loki_client: LokiClient | None = None,
+        loki_endpoint: str | None = None,
         prometheus_base_url: str | None = None,
         management_api_base_url: str | None = None,
         management_api_token: str | None = None,
@@ -345,6 +348,15 @@ class MCPToolRegistry:
             self.amp_client = AMPClient(
                 settings,
                 endpoint=effective_amp_endpoint,
+                http_client=http_client,
+            )
+
+        if loki_client is not None:
+            self.loki_client = loki_client
+        else:
+            self.loki_client = LokiClient(
+                settings,
+                endpoint=loki_endpoint,
                 http_client=http_client,
             )
 
@@ -541,6 +553,30 @@ class MCPToolRegistry:
                         },
                     },
                     "required": ["query_type"],
+                },
+            ),
+            MCPToolDefinition(
+                name="query_loki_logs",
+                description=(
+                    "Query bounded, redacted Docker container, systemd journal, or Windows Event logs "
+                    "from InfraPulse's centralized Grafana Loki service using safe parameterized LogQL."
+                ),
+                read_only=True,
+                input_schema={
+                    "type": "object",
+                    "properties": {
+                        "server_id": {"type": "string"},
+                        "source": {
+                            "type": "string",
+                            "enum": sorted(ALLOWED_LOG_SOURCES),
+                            "default": "all",
+                        },
+                        "container": {"type": "string"},
+                        "unit": {"type": "string"},
+                        "keyword": {"type": "string"},
+                        "window_minutes": {"type": "integer", "minimum": 1, "maximum": 120, "default": 15},
+                        "limit": {"type": "integer", "minimum": 1, "maximum": 80, "default": 40},
+                    },
                 },
             ),
         ]
@@ -1815,4 +1851,110 @@ class MCPToolRegistry:
                 limit=int(arguments.get("limit") or 20),
                 annotation_summary=str(arguments.get("annotation_summary") or ""),
             )
+        if tool_name == "query_loki_logs":
+            return await self.query_loki_logs(
+                server_id=arguments.get("server_id"),
+                source=str(arguments.get("source") or "all"),
+                container=arguments.get("container"),
+                unit=arguments.get("unit"),
+                keyword=arguments.get("keyword"),
+                window_minutes=int(arguments.get("window_minutes") or 15),
+                limit=int(arguments.get("limit") or 40),
+            )
         raise ValueError(f"Unknown or unapproved MCP tool: '{tool_name}'.")
+
+    async def query_loki_logs(
+        self,
+        *,
+        server_id: str | None = None,
+        source: str = "all",
+        container: str | None = None,
+        unit: str | None = None,
+        keyword: str | None = None,
+        window_minutes: int = 15,
+        limit: int = 40,
+    ) -> MCPToolCallResult:
+        """Query centralized Grafana Loki logs with safe parameterized LogQL and redaction."""
+        safe_server_id = (
+            InputSanitizer.inspect_text(str(server_id), field_name="server_id")
+            if server_id and str(server_id).strip()
+            else None
+        )
+        safe_container = (
+            InputSanitizer.inspect_text(str(container), field_name="container")
+            if container and str(container).strip()
+            else None
+        )
+        safe_unit = (
+            InputSanitizer.inspect_text(str(unit), field_name="unit")
+            if unit and str(unit).strip()
+            else None
+        )
+        safe_keyword = (
+            InputSanitizer.inspect_text(str(keyword), field_name="keyword")
+            if keyword and str(keyword).strip()
+            else None
+        )
+
+        res = await self.loki_client.query_range(
+            server_id=safe_server_id,
+            source=source,
+            container=safe_container,
+            unit=safe_unit,
+            keyword=safe_keyword,
+            window_minutes=window_minutes,
+            limit=limit,
+        )
+
+        entry_dicts = [entry.model_dump() for entry in res.entries]
+        if not res.ok:
+            return MCPToolCallResult(
+                tool_name="query_loki_logs",
+                success=False,
+                degraded=True,
+                error=res.error,
+                source=res.source,
+                data={
+                    "logql": res.logql,
+                    "window_minutes": res.window_minutes,
+                    "count": 0,
+                    "entries": [],
+                },
+                formatted_context=(
+                    f"[Loki Logs Unavailable] query={res.logql} error={res.error or 'unavailable'}"
+                ),
+            )
+
+        if not res.entries:
+            formatted = (
+                f"[Loki Logs] query={res.logql} window={res.window_minutes}m -> 0 matching log lines."
+            )
+        else:
+            rendered_lines: list[str] = []
+            for entry in res.entries[:30]:
+                tag_parts = [
+                    f"{k}={entry.labels[k]}"
+                    for k in ("job", "container", "unit", "level", "channel")
+                    if entry.labels.get(k)
+                ]
+                tag_str = f" [{' '.join(tag_parts)}]" if tag_parts else ""
+                rendered_lines.append(f"{entry.timestamp}{tag_str} {entry.line}")
+            formatted = (
+                f"[Loki Logs] query={res.logql} window={res.window_minutes}m "
+                f"returned={len(res.entries)} lines:\n"
+                + InputSanitizer.wrap_untrusted_telemetry("\n".join(rendered_lines))
+            )
+
+        return MCPToolCallResult(
+            tool_name="query_loki_logs",
+            success=True,
+            degraded=False,
+            source=res.source,
+            data={
+                "logql": res.logql,
+                "window_minutes": res.window_minutes,
+                "count": len(res.entries),
+                "entries": entry_dicts,
+            },
+            formatted_context=formatted,
+        )

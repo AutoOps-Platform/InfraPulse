@@ -18,6 +18,7 @@ resource "aws_instance" "central" {
   ami                         = var.ecs_ami_id
   instance_type               = var.instance_type
   subnet_id                   = aws_subnet.central.id
+  private_ip                  = "10.42.1.17"
   vpc_security_group_ids      = [aws_security_group.central.id, aws_security_group.database.id]
   associate_public_ip_address = true
   iam_instance_profile        = aws_iam_instance_profile.central.name

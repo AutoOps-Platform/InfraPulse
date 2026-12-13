@@ -117,6 +117,9 @@
         "url": "https://amazon-ssm-ap-southeast-1.s3.ap-southeast-1.amazonaws.com/latest/debian_amd64/ssm-setup-cli",
         "version": "sha256:5bb23142d7c3cf03c1270ac019f37229a218135d5fbd24c9ce62cb9d3268e66f"
       },
+      "loki": {
+        "pushUrl": "https://loki.hacmieu.com/loki/api/v1/push"
+      },
       "metrics": [
         {
           "aggregation": [
@@ -249,11 +252,11 @@
       ],
       "parameter": {
         "name": "/infrapulse/lab-20261118/presets/linux",
-        "sha256": "8d34cf8f87291bc27ed5e88b682e87b2c37f6ecebe78f17aa73580e678f233cb",
-        "tier": "Standard",
-        "version": 5
+        "sha256": "0c35537f4bfa94402e3943402a688237ae0b6b2d575a6010d1b00728aad6cbff",
+        "tier": "Advanced",
+        "version": 6
       },
-      "revision": "7a65190ea2079e6e6d432e5f4364491ffac1c2bbc064e7c5f16dadeb0f541a32",
+      "revision": "b90f1bd49f43d5e209dd81a388a6ebf2f7c3fa67b132af0d9a5256d4f1406bd6",
       "ssm": {
         "sha256": "7894f86a1d19dda791394ebc651daaa51d3d2c36a9d53a20f98adaf1b386d92f",
         "signer": null,
@@ -380,6 +383,9 @@
         },
         "url": "https://amazon-ssm-ap-southeast-1.s3.ap-southeast-1.amazonaws.com/latest/windows_amd64/ssm-setup-cli.exe",
         "version": "sha256:b791e85605a030da3425204483d2832814c874273591a49b11ae0fc7c78ac4a2"
+      },
+      "loki": {
+        "pushUrl": "https://loki.hacmieu.com/loki/api/v1/push"
       },
       "metrics": [
         {
@@ -513,11 +519,11 @@
       ],
       "parameter": {
         "name": "/infrapulse/lab-20261118/presets/windows",
-        "sha256": "4d6d0436ce8965e867c6480dfb71fff2669fb2ca72d3d26d802eec4d0ccfcfd3",
+        "sha256": "a069fbec3c6e3b68cd7cd86d4e48691d98ed3d4c2313e14084caa99fe64a383e",
         "tier": "Standard",
-        "version": 4
+        "version": 5
       },
-      "revision": "2530ae0b4101c45526955cb400cb8fd686a537d3578abbadebf1217f7a04dac4",
+      "revision": "41a7704f1befa13637ae939701471b612ebf44965171f1ed311edd09b256dd25",
       "ssm": {
         "sha256": "e216f63ef75822f6bec245d796db4a1da7c0a5985ec5f6881980ec9513075f25",
         "signer": {

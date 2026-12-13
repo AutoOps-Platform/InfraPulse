@@ -142,6 +142,21 @@ output "grafana_acm_certificate_arn" {
   value       = try(aws_acm_certificate.grafana[0].arn, null)
 }
 
+output "loki_bucket_name" {
+  description = "Private Amazon S3 bucket storing Grafana Loki TSDB index and compressed log chunks; null when disabled."
+  value       = try(aws_s3_bucket.loki[0].id, null)
+}
+
+output "loki_internal_url" {
+  description = "Private ECS host bridge URL for Grafana and AIOps Loki queries; null when disabled."
+  value       = local.loki_enabled ? local.loki_internal_url : null
+}
+
+output "loki_push_gateway_target" {
+  description = "Private ECS host bridge URL for Cloudflare Tunnel public hostname routing (POST /loki/api/v1/push only); null when disabled."
+  value       = local.loki_enabled ? "http://${aws_instance.central.private_ip}:3101" : null
+}
+
 output "native_qualification_status" {
   description = "No document/preset/native qualification or effective-IAM evidence exists in I2."
   value       = "NOT RUN"
