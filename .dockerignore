@@ -37,6 +37,7 @@
 !deploy/scripts/build-inputs.mjs
 !deploy/agent-release.json
 !observability/grafana/provisioning/datasources/amp.yml
+!observability/grafana/provisioning/datasources/loki.yml
 !observability/grafana/provisioning/dashboards/providers.yml
 !observability/grafana/provisioning/alerting/
 !agents/ssm/templates/bootstrap.sh.tpl
