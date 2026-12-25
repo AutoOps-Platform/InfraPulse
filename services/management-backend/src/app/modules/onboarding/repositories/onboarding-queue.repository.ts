@@ -273,10 +273,8 @@ export class OnboardingQueueRepository {
             managed_node_id: b.nodeId,
             activation_id: b.activationId,
             platform: b.platform,
-            desired_preset_version_id: a.desired_preset_version_id,
             desired_preset_hash: a.desired_preset_hash,
             state: 'Active',
-            alert_receipt: { create: {} },
           },
         });
       }

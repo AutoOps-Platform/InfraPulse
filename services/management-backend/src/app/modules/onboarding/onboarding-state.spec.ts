@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { emptyAgent, type CommandObservation } from '../../../integrations/aws/aws.port.js';
 import type { PrismaService } from '../../prisma/prisma.service.js';
 import type { AuditService } from '../audit/services/audit.service.js';
+import { DecommissionRepository } from './repositories/decommission.repository.js';
 import { OnboardingQueueRepository } from './repositories/onboarding-queue.repository.js';
 import {
   decide,
@@ -15,7 +16,6 @@ const ENROLLMENT_ID = '33333333-3333-4333-8333-333333333333';
 const ACTIVATION_ID = '44444444-4444-4444-8444-444444444444';
 const OPERATION_ID = '55555555-5555-4555-8555-555555555555';
 const COMMAND_ID = '66666666-6666-4666-8666-666666666666';
-const PRESET_ID = '77777777-7777-4777-8777-777777777777';
 const HASH = 'a'.repeat(64);
 const NODE_ID = 'mi-0123456789abcdef0';
 const BASE_TIME = new Date('2026-12-10T10:00:00.000Z');
@@ -31,7 +31,6 @@ function makeAttempt(overrides: Partial<AttemptSnapshot> = {}): AttemptSnapshot 
     platform: 'linux',
     state: 'Pending',
     stage: 'CreatingActivation',
-    presetVersionId: PRESET_ID,
     presetHash: HASH,
     configurationVersion: HASH,
     activationId: null,
@@ -217,5 +216,59 @@ describe('Onboarding state machine & queue repository', () => {
     const result = await repo.commitTransition(ATTEMPT_ID, 1, 1, { kind: 'Ignored' });
     expect(result).toBe('Fenced');
     expect(withTransaction).not.toHaveBeenCalled();
+  });
+
+  it('reads decommission phase directly from onboarding_attempts without separate protocol table', async () => {
+    const deadline = new Date(+BASE_TIME + 1_800_000);
+    const attemptRow = {
+      id: ATTEMPT_ID,
+      server_id: SERVER_ID,
+      enrollment_id: ENROLLMENT_ID,
+      generation: 2,
+      intent: 'decommission',
+      stage: 'Decommissioning',
+      lease_owner: '88888888-8888-4888-8888-888888888888',
+      lease_version: 1,
+      lease_expires_at: new Date(+BASE_TIME + 120_000),
+      decommission_phase: 'ReadyDeregister',
+      decommission_deadline: deadline,
+      node_deregistered_at: null,
+      server: { archived_at: null, onboarding_generation: 2 },
+    };
+    const tx = {
+      $queryRaw: vi
+        .fn()
+        .mockResolvedValueOnce([{ id: SERVER_ID }])
+        .mockResolvedValueOnce([{ now: BASE_TIME }]),
+      onboardingAttempt: {
+        findUnique: vi.fn().mockResolvedValue({ server_id: SERVER_ID }),
+        findUniqueOrThrow: vi.fn().mockResolvedValue(attemptRow),
+      },
+    };
+    const repo = new DecommissionRepository(
+      {
+        withTransaction: async <T>(work: (client: unknown) => Promise<T>) => work(tx),
+      } as unknown as PrismaService,
+      { append: vi.fn() } as unknown as AuditService,
+    );
+
+    const state = await repo.cleanupState(
+      {
+        ...makeAttempt({
+          generation: 2,
+          currentGeneration: 2,
+          intent: 'decommission',
+          stage: 'Decommissioning',
+        }),
+        leaseOwner: '88888888-8888-4888-8888-888888888888',
+        leaseExpiresAt: new Date(+BASE_TIME + 120_000),
+      },
+      BASE_TIME,
+    );
+    expect(state).toEqual({
+      phase: 'ReadyDeregister',
+      deadline,
+      deregisteredAt: null,
+    });
   });
 });

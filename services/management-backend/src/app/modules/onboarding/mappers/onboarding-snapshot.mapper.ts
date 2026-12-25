@@ -32,7 +32,7 @@ export type IntentActor = Pick<AuditEvent['actor'], 'issuer' | 'subject' | 'disp
 export interface DurableIntent {
   kind: AttemptSnapshot['intent'];
   requestId: string;
-  presetVersionId: string;
+  presetHash: string;
   configurationVersion: string;
 }
 
@@ -142,7 +142,6 @@ export async function loadSnapshot(
     platform: narrowChoice(server.os, PLATFORMS),
     state: narrowChoice(a.state, ONBOARDING_STATES),
     stage: narrowChoice(a.stage, ONBOARDING_STAGES),
-    presetVersionId: a.desired_preset_version_id,
     presetHash: a.desired_preset_hash,
     configurationVersion: a.configuration_version,
     activationId: a.activation_id,

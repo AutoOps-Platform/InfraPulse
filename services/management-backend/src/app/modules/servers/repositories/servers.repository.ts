@@ -108,12 +108,9 @@ export class ServersRepository {
       where: { id },
       select: { name: true, os: true, environment: true },
     });
-    await tx.bindingAlertReceipt.deleteMany({ where: { binding: { server_id: id } } });
     await tx.managedNodeBinding.deleteMany({ where: { server_id: id } });
-    await tx.decommissionProtocol.deleteMany({ where: { attempt: { server_id: id } } });
     await tx.onboardingRequestReceipt.deleteMany({ where: { attempt: { server_id: id } } });
     await tx.onboardingAttempt.deleteMany({ where: { server_id: id } });
-    await tx.serverGroupMember.deleteMany({ where: { server_id: id } });
     await tx.server.delete({ where: { id } });
     return existing;
   }

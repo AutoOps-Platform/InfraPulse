@@ -34,10 +34,8 @@ export type CommandFactory = (
 
 export type PresetMatcher = (
   platform: Platform,
-  id: string,
   revision: string,
-  checksum: string,
-  config: unknown,
+  presetHash: string,
 ) => boolean;
 
 export const systemClock: Clock = { now: () => new Date() };
@@ -120,7 +118,6 @@ export interface AttemptSnapshot {
   platform: Platform;
   state: OnboardingState;
   stage: OnboardingStage;
-  presetVersionId: string;
   presetHash: string;
   configurationVersion: string | null;
   activationId: string | null;

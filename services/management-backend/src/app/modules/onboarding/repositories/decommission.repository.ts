@@ -1,9 +1,7 @@
-import { createHash } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
-import type { OnboardingAttempt } from '../../../../generated/prisma/client.js';
 import type { CommandObservation } from '../../../../integrations/aws/aws.port.js';
 import { ApiError } from '../../../common/errors.js';
-import { PrismaService, databaseNow, type Tx } from '../../../prisma/prisma.service.js';
+import { PrismaService, databaseNow } from '../../../prisma/prisma.service.js';
 import { AuditService } from '../../audit/services/audit.service.js';
 import {
   appendOnboardingAudit,
@@ -21,58 +19,22 @@ export class DecommissionRepository {
     private readonly audit: AuditService,
   ) {}
 
-  private async isAlertRemovalSynced(tx: Tx, a: OnboardingAttempt, clock: Date): Promise<boolean> {
-    const binding = await tx.managedNodeBinding.findFirst({
-      where: {
-        server_id: a.server_id,
-        generation: a.generation,
-        enrollment_id: a.enrollment_id,
-        state: { not: 'Retired' },
-      },
-      include: { alert_receipt: true },
-    });
-    const receipt = binding?.alert_receipt;
-    if (!binding || !receipt) return false;
-
-    const expected = createHash('sha256')
-      .update(
-        JSON.stringify({
-          schemaVersion: 1,
-          action: 'remove',
-          bindingId: binding.id,
-          serverId: a.server_id,
-          enrollmentId: a.enrollment_id,
-          nodeId: binding.managed_node_id,
-          generation: a.generation,
-        }),
-      )
-      .digest('hex');
-
-    return (
-      receipt.generation === a.generation &&
-      receipt.state === 'Synced' &&
-      receipt.desired_hash === expected &&
-      !receipt.owned_uids.length &&
-      !receipt.intent_uids.length &&
-      !receipt.reconciliation_uids.length &&
-      !!receipt.synced_at &&
-      +receipt.synced_at >= +a.created_at &&
-      +receipt.synced_at <= +clock
-    );
-  }
-
   async cleanupState(a: LeasedAttempt, now: Date): Promise<CleanupState | null> {
     return this.db.withTransaction(async (tx) => {
       const row = await lockFencedAttempt(tx, a.id, a.generation, a.leaseVersion, a.leaseOwner, now);
-      if (!row || row.intent !== 'decommission') return null;
-      const protocol = await tx.decommissionProtocol.findUnique({ where: { attempt_id: a.id } });
-      return protocol?.simple_phase
-        ? {
-            phase: protocol.simple_phase as CleanupState['phase'],
-            deadline: protocol.deadline,
-            deregisteredAt: protocol.node_deregistered_at,
-          }
-        : null;
+      if (
+        !row ||
+        row.intent !== 'decommission' ||
+        !row.decommission_phase ||
+        !row.decommission_deadline
+      ) {
+        return null;
+      }
+      return {
+        phase: row.decommission_phase as CleanupState['phase'],
+        deadline: row.decommission_deadline,
+        deregisteredAt: row.node_deregistered_at,
+      };
     });
   }
 
@@ -86,15 +48,14 @@ export class DecommissionRepository {
       const row = await lockFencedAttempt(tx, a.id, a.generation, a.leaseVersion, a.leaseOwner, now);
       if (!row || row.intent !== 'decommission') return 'Fenced';
 
-      const [protocol, clock] = await Promise.all([
-        tx.decommissionProtocol.findUniqueOrThrow({ where: { attempt_id: row.id } }),
-        databaseNow(tx),
-      ]);
-      if (+protocol.deadline <= +clock) phase = 'Paused';
+      const clock = await databaseNow(tx);
+      if (!row.decommission_deadline || +row.decommission_deadline <= +clock) {
+        phase = 'Paused';
+      }
 
-      const old = protocol.simple_phase;
+      const old = row.decommission_phase;
       if (
-        phase === 'AwaitAlerts' &&
+        phase === 'ReadyDeregister' &&
         (!observation ||
           observation.status !== 'Success' ||
           observation.serviceState !== 'stopped' ||
@@ -104,29 +65,18 @@ export class DecommissionRepository {
       ) {
         throw new ApiError('conflict');
       }
-      if (
-        phase === 'DeregisterUncertain' &&
-        (old !== 'AwaitAlerts' || !(await this.isAlertRemovalSynced(tx, row, clock)))
-      ) {
-        phase = 'AwaitAlerts';
+      if (phase === 'DeregisterUncertain' && old !== 'ReadyDeregister') {
+        throw new ApiError('conflict');
       }
-      if (
-        phase === 'Complete' &&
-        (old !== 'DeregisterUncertain' || !(await this.isAlertRemovalSynced(tx, row, clock)))
-      ) {
+      if (phase === 'Complete' && old !== 'DeregisterUncertain') {
         throw new ApiError('conflict');
       }
 
-      await tx.decommissionProtocol.update({
-        where: { attempt_id: row.id },
-        data: {
-          simple_phase: phase,
-          ...(phase === 'Complete' ? { node_deregistered_at: clock } : {}),
-        },
-      });
       const changed = await tx.onboardingAttempt.update({
         where: { id: row.id },
         data: {
+          decommission_phase: phase,
+          ...(phase === 'Complete' ? { node_deregistered_at: clock } : {}),
           stage: phase === 'Paused' ? 'CleanupRequired' : 'Decommissioning',
           error_code: phase === 'Paused' ? 'cleanup_required' : null,
           ...(observation ? { command_observation: toJson(observation) } : {}),
@@ -155,28 +105,22 @@ export class DecommissionRepository {
       const row = await lockFencedAttempt(tx, a.id, a.generation, a.leaseVersion, a.leaseOwner, now);
       if (!row || row.intent !== 'decommission') return null;
 
-      const [protocol, clock] = await Promise.all([
-        tx.decommissionProtocol.findUniqueOrThrow({ where: { attempt_id: row.id } }),
-        databaseNow(tx),
-      ]);
+      const clock = await databaseNow(tx);
       const obs = row.command_observation as unknown as CommandObservation | null;
       if (
-        protocol.simple_phase !== 'AwaitAlerts' ||
-        +protocol.deadline <= +clock ||
+        row.decommission_phase !== 'ReadyDeregister' ||
+        !row.decommission_deadline ||
+        +row.decommission_deadline <= +clock ||
         obs?.status !== 'Success' ||
-        obs.serviceState !== 'stopped' ||
-        !(await this.isAlertRemovalSynced(tx, row, clock))
+        obs.serviceState !== 'stopped'
       ) {
         return null;
       }
 
-      await tx.decommissionProtocol.update({
-        where: { attempt_id: row.id },
-        data: { simple_phase: 'DeregisterUncertain' },
-      });
       const changed = await tx.onboardingAttempt.update({
         where: { id: row.id },
         data: {
+          decommission_phase: 'DeregisterUncertain',
           lease_expires_at: new Date(+clock + 120_000),
           lease_version: { increment: 1 },
           updated_at: clock,
@@ -191,17 +135,13 @@ export class DecommissionRepository {
       const row = await lockFencedAttempt(tx, a.id, a.generation, a.leaseVersion, a.leaseOwner, now);
       if (!row || row.intent !== 'decommission') return 'Fenced';
 
-      const [protocol, clock] = await Promise.all([
-        tx.decommissionProtocol.findUniqueOrThrow({ where: { attempt_id: row.id } }),
-        databaseNow(tx),
-      ]);
+      const clock = await databaseNow(tx);
       const obs = row.command_observation as unknown as CommandObservation | null;
       if (
-        protocol.simple_phase !== 'Complete' ||
-        !protocol.node_deregistered_at ||
+        row.decommission_phase !== 'Complete' ||
+        !row.node_deregistered_at ||
         obs?.status !== 'Success' ||
-        obs.serviceState !== 'stopped' ||
-        !(await this.isAlertRemovalSynced(tx, row, clock))
+        obs.serviceState !== 'stopped'
       ) {
         throw new ApiError('conflict');
       }

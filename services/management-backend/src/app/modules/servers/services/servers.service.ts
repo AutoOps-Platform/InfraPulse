@@ -111,7 +111,6 @@
       const f = page.filters;
       enumFilter(f.os, ['linux', 'windows']);
       enumFilter(f.archive, ['true', 'false']);
-      if (f.group) inventoryId(f.group);
       if (f.environment && f.environment.length > 64) {
         throw new ApiError('invalid_request');
       }
@@ -119,7 +118,6 @@
       const where: Prisma.ServerWhereInput = {
         ...(f.os ? { os: f.os } : {}),
         ...(f.environment ? { environment: f.environment } : {}),
-        ...(f.group ? { memberships: { some: { group_id: f.group } } } : {}),
         ...(f.archive ? { archived_at: f.archive === 'true' ? { not: null } : null } : {}),
         ...(f.name ? { name: { startsWith: f.name.replace(/[\\%_]/g, '\\$&') } } : {}),
       };

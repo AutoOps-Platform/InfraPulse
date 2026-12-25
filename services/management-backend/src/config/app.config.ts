@@ -1,6 +1,5 @@
 import { z } from 'zod';
 import { isSafeText, parseStrictJson } from '../app/common/pagination.js';
-import type { AgentRelease } from '../integrations/aws/release-config.js';
 import {
   cacheAiopsUpstreamConfig,
   normalizeAiopsBaseUrl,
@@ -18,16 +17,6 @@ export interface AgentAvailability {
   available: boolean;
   configurationVersion: string | null;
   reason: 'ready' | 'release_missing';
-}
-
-export function agentAvailability(
-  release: AgentRelease,
-  platform: 'linux' | 'windows',
-): AgentAvailability {
-  const target = release.platforms[platform];
-  return target
-    ? { available: true, configurationVersion: target.revision, reason: 'ready' }
-    : { available: false, configurationVersion: null, reason: 'release_missing' };
 }
 
 export interface TrustEntry {

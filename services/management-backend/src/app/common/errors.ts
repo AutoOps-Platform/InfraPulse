@@ -10,7 +10,6 @@ const ERROR_DEFINITIONS = {
   audit_unavailable: [503, 'Audit unavailable.'],
   internal_error: [500, 'Internal error.'],
   provisioning_not_ready: [409, 'Provisioning not ready.'],
-  profile_not_provisioned: [409, 'Profile not provisioned.'],
   secret_already_issued: [409, 'Secret already issued.'],
 } as const;
 

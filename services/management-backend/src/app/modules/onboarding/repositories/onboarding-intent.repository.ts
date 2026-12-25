@@ -72,7 +72,7 @@ export class OnboardingIntentRepository {
       !isUuid(serverId) ||
       !intent ||
       !isUuid(intent.requestId) ||
-      !isUuid(intent.presetVersionId) ||
+      !HASH_PATTERN.test(intent.presetHash) ||
       !HASH_PATTERN.test(intent.configurationVersion) ||
       !INTENT_KINDS.includes(intent.kind) ||
       !actor ||
@@ -107,7 +107,7 @@ export class OnboardingIntentRepository {
         if (
           a.server_id !== serverId ||
           (receipt?.intent ?? a.intent) !== intent.kind ||
-          a.desired_preset_version_id !== intent.presetVersionId ||
+          a.desired_preset_hash !== intent.presetHash ||
           a.configuration_version !== intent.configurationVersion
         ) {
           throw new ApiError('conflict');
@@ -138,16 +138,13 @@ export class OnboardingIntentRepository {
           data: {
             stage: 'Decommissioning',
             error_code: null,
+            decommission_deadline: new Date(+clock + 1_800_000),
             next_run_at: clock,
             lease_owner: null,
             lease_expires_at: null,
             lease_version: { increment: 1 },
             updated_at: clock,
           },
-        });
-        await tx.decommissionProtocol.update({
-          where: { attempt_id: a.id },
-          data: { deadline: new Date(+clock + 1_800_000) },
         });
         await createRequestReceipt(tx, actor, intent.requestId, a.id, 'decommission');
         await appendOnboardingAudit(this.audit, tx, a, 'decommission_intent', actor, intent.requestId);
@@ -171,7 +168,7 @@ export class OnboardingIntentRepository {
           previous.registered_at ||
           previous.command_intent ||
           previous.config_started_at ||
-          previous.desired_preset_version_id !== intent.presetVersionId ||
+          previous.desired_preset_hash !== intent.presetHash ||
           previous.configuration_version !== intent.configurationVersion ||
           bindingCount > 0 ||
           activeLeases >= 2
@@ -223,7 +220,7 @@ export class OnboardingIntentRepository {
           node ||
           !['Pending', 'Failed', 'Expired'].includes(previous.state) ||
           ['Retired', 'CleanupRequired', 'Decommissioning', 'AwaitingBootstrap'].includes(previous.stage) ||
-          previous.desired_preset_version_id !== intent.presetVersionId ||
+          previous.desired_preset_hash !== intent.presetHash ||
           previous.registered_at ||
           previous.command_intent ||
           previous.config_started_at ||
@@ -232,19 +229,13 @@ export class OnboardingIntentRepository {
         throw new ApiError('conflict');
       }
 
-      const preset = await tx.profileVersion.findFirst({
-        where: { id: intent.presetVersionId, status: 'published', profile: { os: server.os } },
-      });
       if (
-        !preset ||
-        (intent.kind !== 'decommission' &&
-          !this.presetMatches(
-            narrowChoice(server.os, PLATFORMS),
-            preset.id,
-            intent.configurationVersion,
-            preset.checksum,
-            preset.config,
-          ))
+        intent.kind !== 'decommission' &&
+        !this.presetMatches(
+          narrowChoice(server.os, PLATFORMS),
+          intent.configurationVersion,
+          intent.presetHash,
+        )
       ) {
         throw new ApiError('provisioning_not_ready');
       }
@@ -277,8 +268,7 @@ export class OnboardingIntentRepository {
           actor_issuer: actor.issuer,
           actor_subject: actor.subject,
           request_id: intent.requestId,
-          desired_preset_version_id: preset.id,
-          desired_preset_hash: preset.checksum,
+          desired_preset_hash: intent.presetHash,
           configuration_version: intent.configurationVersion,
           agent_metadata: node && previous?.agent_metadata ? toJson(previous.agent_metadata) : Prisma.DbNull,
           state: registered ? 'Registered' : 'Pending',
@@ -293,6 +283,12 @@ export class OnboardingIntentRepository {
           registered_at: registered ? clock : null,
           configuration_deadline: registered ? new Date(+clock + 1_800_000) : null,
           registration_deadline: createsActivation ? new Date(+clock + 3_600_000) : null,
+          ...(intent.kind === 'decommission'
+            ? {
+                decommission_phase: 'AwaitPrevious',
+                decommission_deadline: new Date(+clock + 1_800_000),
+              }
+            : {}),
           next_run_at: intent.kind === 'regenerate-unused' ? null : clock,
           created_at: clock,
           updated_at: clock,
@@ -310,18 +306,12 @@ export class OnboardingIntentRepository {
           where: { server_id: serverId, state: { not: 'Retired' } },
           data: {
             generation: a.generation,
-            desired_preset_version_id: a.desired_preset_version_id,
             desired_preset_hash: a.desired_preset_hash,
             updated_at: clock,
             ...(intent.kind === 'decommission'
               ? { state: 'Decommissioning', monitoring_health: 'Unknown' }
               : { monitoring_health: 'Unknown' }),
           },
-        });
-      }
-      if (intent.kind === 'decommission') {
-        await tx.decommissionProtocol.create({
-          data: { attempt_id: a.id, deadline: new Date(+clock + 1_800_000), simple_phase: 'AwaitPrevious' },
         });
       }
 
@@ -367,7 +357,7 @@ export class OnboardingIntentRepository {
     if (
       !isUuid(serverId) ||
       !isUuid(intent.requestId) ||
-      !isUuid(intent.presetVersionId) ||
+      !HASH_PATTERN.test(intent.presetHash) ||
       !HASH_PATTERN.test(intent.configurationVersion) ||
       intent.kind !== 'bootstrap' ||
       !validTime(now)
@@ -385,7 +375,7 @@ export class OnboardingIntentRepository {
         if (
           receipt.intent !== 'bootstrap' ||
           old.server_id !== serverId ||
-          old.desired_preset_version_id !== intent.presetVersionId ||
+          old.desired_preset_hash !== intent.presetHash ||
           old.configuration_version !== intent.configurationVersion
         ) {
           throw new ApiError('conflict');
@@ -414,7 +404,7 @@ export class OnboardingIntentRepository {
         a.activation_id ||
         a.lease_owner ||
         a.next_run_at ||
-        a.desired_preset_version_id !== intent.presetVersionId ||
+        a.desired_preset_hash !== intent.presetHash ||
         a.configuration_version !== intent.configurationVersion ||
         !/^unused-(?:deleted|denied)\.[a-f0-9-]{36}$/.test(a.retry_cursor ?? '') ||
         !a.registration_deadline ||
@@ -521,7 +511,7 @@ export class OnboardingIntentRepository {
       {
         kind: 'decommission',
         requestId,
-        presetVersionId: a.presetVersionId,
+        presetHash: a.presetHash,
         configurationVersion: a.configurationVersion,
       },
       new Date(),

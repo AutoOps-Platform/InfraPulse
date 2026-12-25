@@ -7,19 +7,9 @@ import {
   type ExceptionFilter,
   type INestApplication,
 } from '@nestjs/common';
-import {
-  ApiProperty,
-  DocumentBuilder,
-  SwaggerModule,
-  getSchemaPath,
-} from '@nestjs/swagger';
+import { ApiProperty, getSchemaPath } from '@nestjs/swagger';
 import type { Response } from 'express';
 import type { ManagementConfig } from '../../config/app.config.js';
-import { AiopsIncidentDto } from '../modules/aiops-incidents/dto/aiops-incidents.dto.js';
-import { AuditDto } from '../modules/audit/dto/audit.dto.js';
-import { GroupDto } from '../modules/groups/dto/groups.dto.js';
-import { ServerDto } from '../modules/servers/dto/servers.dto.js';
-import { SslTargetDto } from '../modules/ssl-targets/dto/ssl-targets.dto.js';
 import { ApiError, systemClock, type ApiCode, type Clock } from './errors.js';
 import {
   createRateLimitMiddleware,
@@ -139,58 +129,4 @@ export function installHttpBoundary(
       exceptionFactory: () => new ApiError('invalid_request'),
     }),
   );
-}
-
-export function managementOpenApi(app: INestApplication) {
-  const config = new DocumentBuilder()
-    .setTitle('InfraPulse Management')
-    .setVersion('1')
-    .setDescription(
-      'Default deny. Per-request signed method, exact raw target and body; nonce is single use. User Viewer/Operator read only; Admin mutations. AWS onboarding uses native SSM and Amazon Managed Prometheus (AMP). Signed HTTP does not replace TLS.',
-    )
-    .addBearerAuth(
-      {
-        type: 'http',
-        scheme: 'bearer',
-        bearerFormat: 'Ed25519 JWT',
-        description: 'User assertion, maximum 60 seconds; org role and default context required.',
-      },
-      'AdminAssertion',
-    )
-    .build();
-
-  return SwaggerModule.createDocument(app, config, {
-    extraModels: [ApiErrorDto, MeDto, ServerDto, GroupDto, AuditDto, SslTargetDto, AiopsIncidentDto],
-  });
-}
-
-export function installOpenApi(
-  app: INestApplication,
-  options: { enabled: boolean; listenHost: string } = {
-    enabled: false,
-    listenHost: '127.0.0.1',
-  },
-): void {
-  if (!options.enabled) return;
-  if (!['127.0.0.1', '::1'].includes(options.listenHost)) {
-    throw new Error('Loopback docs required.');
-  }
-  app.use(
-    '/docs',
-    (
-      req: { socket: { remoteAddress?: string } },
-      res: { status: (code: number) => { end: () => void } },
-      next: () => void,
-    ) => {
-      if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress ?? '')) {
-        res.status(404).end();
-        return;
-      }
-      next();
-    },
-  );
-  SwaggerModule.setup('docs', app, managementOpenApi(app), {
-    swaggerOptions: { persistAuthorization: false },
-    raw: false,
-  });
 }

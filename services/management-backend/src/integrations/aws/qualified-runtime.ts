@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
 import { fromHttp } from '@aws-sdk/credential-provider-http';
-import type { Platform } from '../../app/modules/onboarding/dto/onboarding.dto.js';
 import type { PresetMatcher } from '../../app/modules/onboarding/repositories/onboarding.repository.js';
 import {
   createCanonicalBootstrapAssets,
@@ -9,26 +8,16 @@ import {
 } from '../../app/modules/onboarding/services/bootstrap.service.js';
 import type { CommandFactory } from '../../app/modules/onboarding/services/onboarding-worker.service.js';
 import { validateAwsConfig, type AwsConfig } from '../../config/app.config.js';
-import type { AwsContractBinding, AwsPort, MetricSpec } from './aws.port.js';
+import type { AwsContractBinding, AwsPort } from './aws.port.js';
 import type { AmpRemoteWriteFn } from './amp-remote-write.js';
 import { AwsSdkAdapter, createAmpRemoteWriter } from './aws-sdk.adapter.js';
 import { loadAgentRelease, type AgentRelease } from './release-config.js';
-
-export interface MetricPresentation {
-  title: string;
-  invert: boolean;
-  unit: string;
-  plugin: string;
-  input: string;
-}
 
 export interface QualifiedMetricContract {
   readonly config: AwsConfig;
   readonly manifest: AwsContractBinding;
   readonly release: AgentRelease;
-  readonly presetVersionIds: Readonly<Partial<Record<Platform, string>>>;
   readonly orgId: number;
-  readonly describeMetric: (platform: Platform, metric: MetricSpec) => MetricPresentation;
 }
 
 export interface QualifiedRuntime extends QualifiedMetricContract {
@@ -37,7 +26,6 @@ export interface QualifiedRuntime extends QualifiedMetricContract {
   readonly ampRemoteWrite?: AmpRemoteWriteFn;
   readonly command: CommandFactory;
   readonly presetMatches: PresetMatcher;
-  readonly accountClaim: 'CallerConfigNoAccountAttestationClaim';
 }
 
 const ECS_CREDENTIAL_PATH =
@@ -85,7 +73,6 @@ export async function createQualifiedRuntime(env: NodeJS.ProcessEnv): Promise<Qu
 
     const release = await loadAgentRelease();
     const pins: BootstrapAssetPins = { platforms: {} };
-    const presetVersionIds: Partial<Record<Platform, string>> = {};
     const manifest: AwsContractBinding = {
       accountId: config.accountId,
       region: config.region,
@@ -99,14 +86,6 @@ export async function createQualifiedRuntime(env: NodeJS.ProcessEnv): Promise<Qu
 
     for (const platform of ['linux', 'windows'] as const) {
       const p = release.platforms[platform];
-      const key =
-        platform === 'linux'
-          ? 'INFRAPULSE_LINUX_PRESET_VERSION_ID'
-          : 'INFRAPULSE_WINDOWS_PRESET_VERSION_ID';
-      const id = snapshot[key];
-      if (id !== undefined && !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id)) {
-        throw new Error();
-      }
       if (!p) continue;
       manifest.presets.push({
         platform,
@@ -123,33 +102,19 @@ export async function createQualifiedRuntime(env: NodeJS.ProcessEnv): Promise<Qu
         ),
         metrics: p.metrics,
       });
-      if (id && config.configVersion && config.cleanupVersion) {
+      if (config.configVersion && config.cleanupVersion) {
         pins.platforms[platform] = {
-          presetVersionId: id,
           configurationVersion: p.revision,
           presetHash: p.parameter.sha256,
         };
-        presetVersionIds[platform] = id;
       }
     }
 
     const assets = await createCanonicalBootstrapAssets(pins);
-    const decoder = Object.keys(release.platforms).length
-      ? ((await import(
-          new URL('../../../release/agent-release.mjs', import.meta.url).href
-        )) as typeof import('../../../../../deploy/scripts/agent-release.mjs'))
-      : null;
 
-    const presetMatches: PresetMatcher = (platform, id, revision, checksum, value) => {
+    const presetMatches: PresetMatcher = (platform, revision, presetHash) => {
       const p = release.platforms[platform];
-      return (
-        !!p &&
-        !!decoder &&
-        presetVersionIds[platform] === id &&
-        p.revision === revision &&
-        p.parameter.sha256 === checksum &&
-        decoder.canonicalJson(value) === decoder.canonicalJson(decoder.cloudWatchPreset(platform, p))
-      );
+      return !!p && p.revision === revision && p.parameter.sha256 === presetHash;
     };
 
     const command: CommandFactory = (a, kind) => {
@@ -183,28 +148,8 @@ export async function createQualifiedRuntime(env: NodeJS.ProcessEnv): Promise<Qu
       command,
       presetMatches,
       orgId,
-      presetVersionIds: Object.freeze(presetVersionIds),
-      describeMetric: (platform: Platform, metric: MetricSpec): MetricPresentation => {
-        const p = release.platforms[platform];
-        const spec = p?.metrics.find((m) => m.key === metric.key);
-        const plugin = p?.configuration.plugins.find((pl) =>
-          pl.measurements.some((m) => m.metricKeys.includes(metric.key)),
-        );
-        const measurement = plugin?.measurements.find((m) => m.metricKeys.includes(metric.key));
-        if (!spec || JSON.stringify(spec) !== JSON.stringify(metric) || !plugin || !measurement) {
-          throw new Error('Metric unavailable.');
-        }
-        return {
-          title: metric.key,
-          invert: ['usage_idle', '% Free Space'].includes(measurement.input),
-          unit: metric.unit,
-          plugin: plugin.plugin,
-          input: measurement.input,
-        };
-      },
       aws: new AwsSdkAdapter(config, undefined, undefined, release, credentials),
       ampRemoteWrite: createAmpRemoteWriter(config, credentials),
-      accountClaim: 'CallerConfigNoAccountAttestationClaim' as const,
     });
   } catch {
     throw new Error('Agent runtime unavailable.');

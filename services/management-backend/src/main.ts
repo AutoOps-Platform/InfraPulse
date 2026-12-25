@@ -5,7 +5,7 @@ import type { INestApplication } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { AppModule } from './app/app.module.js';
 import { SafeLogger } from './app/common/errors.js';
-import { installHttpBoundary, installOpenApi } from './app/common/http.js';
+import { installHttpBoundary } from './app/common/http.js';
 import { AiopsRemediationService } from './app/modules/aiops-incidents/services/aiops-remediation.service.js';
 import { MetricVerifier } from './app/modules/onboarding/services/metric-verifier.service.js';
 import { ServersService } from './app/modules/servers/services/servers.service.js';
@@ -55,7 +55,6 @@ export async function createManagementApp(
     remediation.setAwsPort(qualified.aws);
   }
   installHttpBoundary(app, config);
-  installOpenApi(app);
   return app;
 }
 

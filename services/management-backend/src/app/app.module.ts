@@ -4,7 +4,6 @@ import type { AmpRemoteWriteFn } from '../integrations/aws/amp-remote-write.js';
 import { AiopsIncidentsModule } from './modules/aiops-incidents/aiops-incidents.module.js';
 import { AuditModule } from './modules/audit/audit.module.js';
 import { AuthModule } from './modules/auth/auth.module.js';
-import { GroupsModule } from './modules/groups/groups.module.js';
 import { HealthModule } from './modules/health/health.module.js';
 import {
   OnboardingModule,
@@ -33,7 +32,6 @@ export class AppModule {
         AuditModule,
         AuthModule.register(config),
         HealthModule,
-        GroupsModule,
         ServersModule,
         SslTargetsModule.register(ampRemoteWrite),
         AiopsIncidentsModule,

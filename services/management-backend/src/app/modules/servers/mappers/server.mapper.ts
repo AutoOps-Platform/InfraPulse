@@ -8,12 +8,10 @@ import {
 import { ApiError } from '../../../common/errors.js';
 import { HASH_PATTERN } from '../../../common/pagination.js';
 import {
-  ALERT_SYNC_STATES,
   BINDING_STATES,
   ONBOARDING_ERROR_CODES,
   ONBOARDING_STAGES,
   ONBOARDING_STATES,
-  type AlertSyncState,
   type BindingState,
   type OnboardingProgress,
 } from '../../onboarding/dto/onboarding.dto.js';
@@ -173,7 +171,6 @@ export function serverDto(
     candidate.enrollment_id === attempt?.enrollment_id
       ? candidate
       : undefined;
-  const alert = binding?.alert_receipt;
 
   const bindingState: BindingState = binding
     ? narrowChoice(binding.state, BINDING_STATES)
@@ -220,33 +217,19 @@ export function serverDto(
       lastObservedSampleAt: health === 'Unknown' && sampleAt === null ? null : sampleAt,
       lastSuccessfulQueryAt: health === 'Unknown' && queryAt === null ? null : queryAt,
     },
-    alertSync: alert
-      ? {
-          state: narrowChoice(alert.state, ALERT_SYNC_STATES) as AlertSyncState,
-          generation: alert.generation,
-          desiredHash: alert.desired_hash,
-          syncedAt: toIsoTimestamp(alert.synced_at),
-        }
-      : {
-          state: 'Pending',
-          generation: onboarding_generation,
-          desiredHash: null,
-          syncedAt: null,
-        },
+    alertSync: {
+      state: 'Pending',
+      generation: onboarding_generation,
+      desiredHash: null,
+      syncedAt: null,
+    },
   };
 
   const observation = attempt?.command_observation as unknown as CommandObservation | null;
   return {
     ...inventory,
     onboarding,
-    alertRuleUids:
-      alert?.state === 'Synced' &&
-      alert.generation === onboarding_generation &&
-      Array.isArray(alert.owned_uids)
-        ? alert.owned_uids
-            .filter((v): v is string => typeof v === 'string' && /^ip_[a-f0-9]{32}_[a-z0-9]{4}$/.test(v))
-            .slice(0, 32)
-        : [],
+    alertRuleUids: [],
     configuration: {
       version: attempt?.configuration_version ?? null,
       status: observation?.status ?? null,

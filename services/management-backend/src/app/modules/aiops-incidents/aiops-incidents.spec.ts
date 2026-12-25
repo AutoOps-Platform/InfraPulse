@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ApiError } from '../../common/errors.js';
+import { AuditService } from '../audit/services/audit.service.js';
 import { AiopsIncidentsService } from './services/aiops-incidents.service.js';
 import { AiopsProxyService } from './services/aiops-proxy.service.js';
 import { AiopsSettingsService } from './services/aiops-settings.service.js';
@@ -218,6 +219,33 @@ describe('AiopsIncidentsService', () => {
       if (prevKey === undefined) delete process.env.AIOPS_INTERNAL_API_KEY;
       else process.env.AIOPS_INTERNAL_API_KEY = prevKey;
     }
+  });
+
+  it('preserves remediation audit delta fields in AuditService.append', async () => {
+    const appendRepo = vi.fn(async () => undefined);
+    const audit = new AuditService({ append: appendRepo, list: vi.fn() } as never);
+    await audit.append({} as never, {
+      actor: ADMIN_ACTOR,
+      operation: 'update',
+      target: { type: 'aiops_incident', id: '55555555-5555-4555-8555-555555555555' },
+      outcome: 'success',
+      request_id: '66666666-6666-4666-8666-666666666666',
+      delta: {
+        remediation_action: 'restart-approved-service',
+        remediation_status: 'succeeded',
+        remediation_command_id: '77777777-7777-4777-8777-777777777777',
+      },
+    });
+    expect(appendRepo).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        delta: {
+          remediation_action: 'restart-approved-service',
+          remediation_status: 'succeeded',
+          remediation_command_id: '77777777-7777-4777-8777-777777777777',
+        },
+      }),
+    );
   });
 });
 

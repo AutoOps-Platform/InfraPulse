@@ -22,7 +22,6 @@ import {
 import {
   OnboardingRepository,
   type LeasedAttempt,
-  type OnboardingStore,
 } from '../repositories/onboarding.repository.js';
 import { DecommissionService, type CleanupResult } from './decommission.service.js';
 import {
@@ -105,21 +104,6 @@ export class OnboardingWorker implements OnModuleInit, OnModuleDestroy {
       decommission,
       jitter: runtime.jitter,
     };
-  }
-
-  static fromOptions(
-    store: OnboardingStore,
-    aws: AwsPort,
-    options: ReconcilerOptions,
-  ): OnboardingWorker {
-    const worker = new OnboardingWorker(
-      store as OnboardingRepository,
-      aws,
-      new OnboardingRuntime(options),
-      options.decommission,
-    );
-    Object.assign(worker, { options });
-    return worker;
   }
 
   async createActivationOnce(intent: ActivationIntent): Promise<CreateActivationResult> {

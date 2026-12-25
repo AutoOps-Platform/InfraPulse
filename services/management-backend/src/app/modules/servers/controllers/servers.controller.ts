@@ -7,7 +7,6 @@ import {
   Param,
   Patch,
   Post,
-  Put,
   Query,
   Req,
 } from '@nestjs/common';
@@ -29,7 +28,6 @@ import {
   UserRoles,
   type UserPrincipal,
 } from '../../auth/guards/auth.guard.js';
-import { GroupsService } from '../../groups/services/groups.service.js';
 import { CreateServerDto, PatchServerDto, ServerDto } from '../dto/servers.dto.js';
 import { ServersService } from '../services/servers.service.js';
 
@@ -42,10 +40,7 @@ type AuditRequest = { managementRequestId: string };
 @ApiResponse({ status: 503, description: 'Dependency/audit unavailable' })
 @Controller('api/v1/servers')
 export class ServersController {
-  constructor(
-    private readonly serversService: ServersService,
-    private readonly groupsService: GroupsService,
-  ) {}
+  constructor(private readonly serversService: ServersService) {}
 
   @Get()
   @UserOrAiopsRoles('Viewer', 'Operator', 'Admin')
@@ -111,33 +106,5 @@ export class ServersController {
       return this.serversService.remove(id, actor, req.managementRequestId);
     }
     return this.serversService.archive(id, actor, req.managementRequestId);
-  }
-
-  @Put(':id/groups/:groupId')
-  @HttpCode(204)
-  @UserRoles('Admin')
-  @ApiNoContentResponse({ description: 'Atomic mutation committed; no-store.' })
-  @ApiOperation({ summary: 'Add membership' })
-  addMembership(
-    @Param('id') id: string,
-    @Param('groupId') groupId: string,
-    @CurrentUser() actor: UserPrincipal,
-    @Req() req: AuditRequest,
-  ) {
-    return this.groupsService.membership(groupId, id, true, actor, req.managementRequestId);
-  }
-
-  @Delete(':id/groups/:groupId')
-  @HttpCode(204)
-  @UserRoles('Admin')
-  @ApiNoContentResponse({ description: 'Atomic mutation committed; no-store.' })
-  @ApiOperation({ summary: 'Remove membership' })
-  removeMembership(
-    @Param('id') id: string,
-    @Param('groupId') groupId: string,
-    @CurrentUser() actor: UserPrincipal,
-    @Req() req: AuditRequest,
-  ) {
-    return this.groupsService.membership(groupId, id, false, actor, req.managementRequestId);
   }
 }

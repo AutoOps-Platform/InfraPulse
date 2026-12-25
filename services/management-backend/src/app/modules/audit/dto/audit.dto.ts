@@ -17,7 +17,7 @@ export const AUDIT_FILTERS = Object.freeze([
 export class AuditDto {
   @ApiProperty({ format: 'uuid' }) readonly id!: string;
   @ApiProperty({ format: 'date-time' }) readonly created_at!: string;
-  @ApiProperty({ enum: ['user', 'service', 'agent'] }) readonly actor_kind!: string;
+  @ApiProperty({ enum: ['user', 'service'] }) readonly actor_kind!: string;
   @ApiProperty() readonly actor_issuer!: string;
   @ApiProperty() readonly actor_subject!: string;
   @ApiProperty({ type: String, nullable: true }) readonly actor_display!: string | null;
@@ -52,7 +52,7 @@ export function auditDto(
 
 export interface AuditEvent {
   readonly actor: {
-    readonly kind: 'user' | 'service' | 'agent';
+    readonly kind: 'user' | 'service';
     readonly issuer: string;
     readonly subject: string;
     readonly display?: string;
@@ -62,17 +62,6 @@ export interface AuditEvent {
     | 'update'
     | 'archive'
     | 'delete'
-    | 'group_membership'
-    | 'register'
-    | 'lifecycle'
-    | 'issue'
-    | 'rotate'
-    | 'revoke'
-    | 'draft'
-    | 'publish'
-    | 'retire'
-    | 'assignment'
-    | 'config_report'
     | 'onboarding_intent'
     | 'onboarding_transition'
     | 'decommission_intent'
@@ -80,11 +69,6 @@ export interface AuditEvent {
   readonly target: {
     readonly type:
       | 'server'
-      | 'agent'
-      | 'credential'
-      | 'profile'
-      | 'profile_version'
-      | 'group'
       | 'onboarding'
       | 'ssl_target'
       | 'aiops_incident'

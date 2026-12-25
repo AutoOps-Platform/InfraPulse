@@ -21,7 +21,7 @@ export interface CleanupState {
   phase:
     | 'AwaitPrevious'
     | 'AwaitCommand'
-    | 'AwaitAlerts'
+    | 'ReadyDeregister'
     | 'DeregisterUncertain'
     | 'Complete'
     | 'Paused';
@@ -126,10 +126,10 @@ export class DecommissionService implements DecommissionIntentPort {
       await this.store.cleanupCheckpoint(a, 'Paused', now);
       return null;
     }
-    if (state.phase === 'AwaitAlerts') {
+    if (state.phase === 'ReadyDeregister') {
       const leased = await this.store.beginDeregister(a, now);
       if (!leased) {
-        await this.store.cleanupCheckpoint(a, 'AwaitAlerts', now);
+        await this.store.cleanupCheckpoint(a, 'ReadyDeregister', now);
         return null;
       }
       return { operation: 'Deregister', attempt: leased, command: a.command, node, deadline: state.deadline };
@@ -170,7 +170,7 @@ export class DecommissionService implements DecommissionIntentPort {
         o.errorCode === null &&
         o.finishedAt
       ) {
-        return this.store.cleanupCheckpoint(action.attempt, 'AwaitAlerts', now, o);
+        return this.store.cleanupCheckpoint(action.attempt, 'ReadyDeregister', now, o);
       }
       return this.store.cleanupCheckpoint(
         action.attempt,

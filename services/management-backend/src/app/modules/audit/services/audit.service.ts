@@ -40,26 +40,15 @@ const INVENTORY_DELTA_KEYS = new Set([
   'os',
   'environment',
   'archived_at',
-  'lifecycle',
-  'group_id',
-  'server_id',
-  'agent_id',
-  'profile_version_id',
-  'version',
-  'checksum',
-  'status',
-  'result',
-  'expires_at',
-  'retire_at',
-  'revoked_at',
-  'scopes',
   'host',
   'port',
   'group_name',
   'enabled',
   'approval_status',
   'decided_by',
-  'alert_status',
+  'remediation_action',
+  'remediation_status',
+  'remediation_command_id',
   'bot_language',
   'telegram_notifications_enabled',
   'telegram_approval_ttl_seconds',
@@ -76,11 +65,6 @@ const INVENTORY_DELTA_KEYS = new Set([
 
 const ALLOWED_RESOURCE_TYPES = [
   'server',
-  'agent',
-  'credential',
-  'profile',
-  'profile_version',
-  'group',
   'onboarding',
   'ssl_target',
   'aiops_incident',
@@ -92,17 +76,6 @@ const ALLOWED_OPERATIONS = [
   'update',
   'archive',
   'delete',
-  'group_membership',
-  'register',
-  'lifecycle',
-  'issue',
-  'rotate',
-  'revoke',
-  'draft',
-  'publish',
-  'retire',
-  'assignment',
-  'config_report',
   'onboarding_intent',
   'onboarding_transition',
   'decommission_intent',
@@ -133,8 +106,8 @@ export class AuditService {
         throw new ApiError('invalid_request');
       }
     }
-    enumFilter(f.resource_type, [...ALLOWED_RESOURCE_TYPES, 'alert_binding']);
-    enumFilter(f.action, [...ALLOWED_OPERATIONS, 'alert_sync_intent', 'alert_sync_result']);
+    enumFilter(f.resource_type, ALLOWED_RESOURCE_TYPES);
+    enumFilter(f.action, ALLOWED_OPERATIONS);
     if (f.resource_id) inventoryId(f.resource_id);
 
     const parseFilterDate = (value: string | undefined): Date | undefined => {
@@ -180,7 +153,7 @@ export class AuditService {
   async append(tx: Tx, event: AuditEvent): Promise<void> {
     try {
       if (
-        !['user', 'service', 'agent'].includes(event.actor.kind) ||
+        !['user', 'service'].includes(event.actor.kind) ||
         !isSafeText(event.actor.issuer, 128) ||
         !isSafeText(event.actor.subject, 128) ||
         (event.actor.display !== undefined && !isSafeText(event.actor.display, 128)) ||

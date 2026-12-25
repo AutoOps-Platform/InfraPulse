@@ -37,7 +37,6 @@ export interface BootstrapRenderInput {
 
 export interface BootstrapAssets {
   platform: Platform;
-  presetVersionId: string;
   presetHash: string;
   configurationVersion: string;
   template: Buffer;
@@ -58,7 +57,7 @@ export interface BootstrapAssetsPort {
 
 export interface BootstrapAssetPins {
   platforms: Partial<
-    Record<Platform, { presetVersionId: string; configurationVersion: string; presetHash: string }>
+    Record<Platform, { configurationVersion: string; presetHash: string }>
   >;
 }
 
@@ -105,7 +104,6 @@ export function renderBootstrap(
     !isUuid(input.serverId) ||
     !isUuid(input.enrollmentId) ||
     !isUuid(input.activationId) ||
-    !isUuid(assets.presetVersionId) ||
     !Number.isSafeInteger(input.generation) ||
     input.generation < 1 ||
     input.generation > 2_147_483_647 ||
@@ -199,19 +197,15 @@ export async function createCanonicalBootstrapAssets(
   pins: BootstrapAssetPins = { platforms: {} },
 ): Promise<BootstrapAssetsPort> {
   try {
-    const seenIds = new Set<string>();
     for (const [platform, pin] of Object.entries(pins.platforms)) {
       if (
         (platform !== 'linux' && platform !== 'windows') ||
         !pin ||
-        !isUuid(pin.presetVersionId) ||
         !HASH_PATTERN.test(pin.configurationVersion) ||
-        !HASH_PATTERN.test(pin.presetHash) ||
-        seenIds.has(pin.presetVersionId)
+        !HASH_PATTERN.test(pin.presetHash)
       ) {
         return rejectNotReady();
       }
-      seenIds.add(pin.presetVersionId);
     }
 
     const release = await loadAgentRelease();
@@ -271,7 +265,6 @@ export async function createCanonicalBootstrapAssets(
         if (pin) {
           ready.set(platform, {
             platform,
-            presetVersionId: pin.presetVersionId,
             presetHash: pin.presetHash,
             configurationVersion: rel.revision,
             template,

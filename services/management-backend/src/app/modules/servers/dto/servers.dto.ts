@@ -151,15 +151,6 @@ export const serverSelect = {
       monitoring_health: true,
       last_observed_sample_at: true,
       last_successful_query_at: true,
-      alert_receipt: {
-        select: {
-          state: true,
-          generation: true,
-          desired_hash: true,
-          synced_at: true,
-          owned_uids: true,
-        },
-      },
     },
   },
 } as const;
@@ -205,7 +196,6 @@ export class ServerDto {
 export const SERVER_FILTERS = Object.freeze([
   'os',
   'environment',
-  'group',
   'archive',
   'name',
 ] as const);

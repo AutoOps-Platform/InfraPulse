@@ -1,8 +1,8 @@
 import { ApiProperty } from '@nestjs/swagger';
 import { IsIn, IsString, Matches } from 'class-validator';
 import type { AgentAvailability } from '../../../../config/app.config.js';
-import { emptyAgent, type AgentMetadata } from '../../../../integrations/aws/aws.port.js';
-import { UUID_PATTERN, isUuid } from '../../../common/pagination.js';
+import type { AgentMetadata } from '../../../../integrations/aws/aws.port.js';
+import { UUID_PATTERN } from '../../../common/pagination.js';
 
 export const PLATFORMS = ['linux', 'windows'] as const;
 export type Platform = (typeof PLATFORMS)[number];
@@ -137,32 +137,3 @@ export interface BootstrapLinkDto {
 }
 
 export type BootstrapLink = BootstrapLinkDto;
-
-export function pendingOnboardingProgress(serverId: string): OnboardingProgressDto {
-  if (!isUuid(serverId)) throw new Error('Invalid onboarding progress.');
-  return {
-    serverId,
-    availability: { available: false, configurationVersion: null, reason: 'release_missing' },
-    agent: emptyAgent(),
-    attemptId: null,
-    enrollmentId: null,
-    generation: 0,
-    state: 'Pending',
-    stage: 'AwaitingBootstrap',
-    bindingState: null,
-    expiresAt: null,
-    nextRunAt: null,
-    errorCode: null,
-    monitoring: {
-      health: 'Unknown',
-      lastObservedSampleAt: null,
-      lastSuccessfulQueryAt: null,
-    },
-    alertSync: {
-      state: 'Pending',
-      generation: 0,
-      desiredHash: null,
-      syncedAt: null,
-    },
-  };
-}

@@ -36,13 +36,6 @@ import { OnboardingWorker } from './onboarding-worker.service.js';
 
 export type VerifiedActor = UserPrincipal;
 
-export interface OnboardingServiceOptions {
-  assets?: BootstrapAssetsPort;
-  decommission?: DecommissionIntentPort;
-  clock?: Clock;
-  region?: string;
-}
-
 function requireAdmin(actor: VerifiedActor): IntentActor {
   if (!actor || actor.kind !== 'user' || actor.role !== 'Admin') throw new ApiError('forbidden');
   return {
@@ -85,22 +78,6 @@ export class OnboardingService {
     this.decommissionPort = decommission;
   }
 
-  static fromOptions(
-    store: OnboardingRepository,
-    worker: OnboardingWorker,
-    servers: ServersService,
-    options: OnboardingServiceOptions,
-  ): OnboardingService {
-    const service = new OnboardingService(store, worker, servers);
-    Object.assign(service, {
-      clock: options.clock ?? systemClock,
-      region: options.region ?? 'ap-southeast-1',
-      assetsPort: options.assets,
-      decommissionPort: options.decommission,
-    });
-    return service;
-  }
-
   async progress(serverId: string): Promise<OnboardingProgress> {
     const [server, current] = await Promise.all([
       this.servers.get(serverId),
@@ -131,7 +108,6 @@ export class OnboardingService {
       if (
         !assets ||
         assets.platform !== os ||
-        !isUuid(assets.presetVersionId) ||
         !HASH_PATTERN.test(assets.presetHash) ||
         !Buffer.isBuffer(assets.template)
       ) {
@@ -172,7 +148,7 @@ export class OnboardingService {
     const durable = {
       kind: 'bootstrap' as const,
       requestId: intent.requestId,
-      presetVersionId: assets.presetVersionId,
+      presetHash: assets.presetHash,
       configurationVersion: assets.configurationVersion,
     };
 
@@ -185,7 +161,6 @@ export class OnboardingService {
       !attempt.leaseOwner ||
       attempt.platform !== assets.platform ||
       attempt.presetHash !== assets.presetHash ||
-      attempt.presetVersionId !== assets.presetVersionId ||
       attempt.configurationVersion !== assets.configurationVersion
     ) {
       throw new ApiError('provisioning_not_ready');
@@ -387,7 +362,7 @@ export class OnboardingService {
       {
         kind: intent.mode,
         requestId: intent.requestId,
-        presetVersionId: assets.presetVersionId,
+        presetHash: assets.presetHash,
         configurationVersion: assets.configurationVersion,
       },
       this.clock.now(),
