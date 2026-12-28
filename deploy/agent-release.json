@@ -112,10 +112,10 @@
         ]
       },
       "helper": {
-        "sha256": "5bb23142d7c3cf03c1270ac019f37229a218135d5fbd24c9ce62cb9d3268e66f",
+        "sha256": "9b89dea565cf18f036752d2a7460c5f7d6c223855815e88c8d9be683aa62be67",
         "signer": null,
         "url": "https://amazon-ssm-ap-southeast-1.s3.ap-southeast-1.amazonaws.com/latest/debian_amd64/ssm-setup-cli",
-        "version": "sha256:5bb23142d7c3cf03c1270ac019f37229a218135d5fbd24c9ce62cb9d3268e66f"
+        "version": "sha256:9b89dea565cf18f036752d2a7460c5f7d6c223855815e88c8d9be683aa62be67"
       },
       "loki": {
         "pushUrl": "https://loki.hacmieu.com/loki/api/v1/push"
@@ -256,7 +256,7 @@
         "tier": "Advanced",
         "version": 6
       },
-      "revision": "b90f1bd49f43d5e209dd81a388a6ebf2f7c3fa67b132af0d9a5256d4f1406bd6",
+      "revision": "ae7ec7be8167b4f92de751e24236ce9ef19b7a83f3d8b5cb9c5c2b14d11e22b0",
       "ssm": {
         "sha256": "7894f86a1d19dda791394ebc651daaa51d3d2c36a9d53a20f98adaf1b386d92f",
         "signer": null,
@@ -376,13 +376,13 @@
         ]
       },
       "helper": {
-        "sha256": "b791e85605a030da3425204483d2832814c874273591a49b11ae0fc7c78ac4a2",
+        "sha256": "c34cafed26674c4371d7120e42516f3a39a2fa04d4927624f6902d80825fb478",
         "signer": {
           "certificateSha256": "9768284923675dbb89272d42c42c0fd601b6873a956d0ac88ab3f313ca342a67",
           "subject": "Amazon.com Services LLC"
         },
         "url": "https://amazon-ssm-ap-southeast-1.s3.ap-southeast-1.amazonaws.com/latest/windows_amd64/ssm-setup-cli.exe",
-        "version": "sha256:b791e85605a030da3425204483d2832814c874273591a49b11ae0fc7c78ac4a2"
+        "version": "sha256:c34cafed26674c4371d7120e42516f3a39a2fa04d4927624f6902d80825fb478"
       },
       "loki": {
         "pushUrl": "https://loki.hacmieu.com/loki/api/v1/push"
@@ -523,7 +523,7 @@
         "tier": "Standard",
         "version": 5
       },
-      "revision": "41a7704f1befa13637ae939701471b612ebf44965171f1ed311edd09b256dd25",
+      "revision": "ca2c052d44ecc3810f256a593f1976859fbb88d9692fe3e86ee78b4b26ac1c73",
       "ssm": {
         "sha256": "e216f63ef75822f6bec245d796db4a1da7c0a5985ec5f6881980ec9513075f25",
         "signer": {
