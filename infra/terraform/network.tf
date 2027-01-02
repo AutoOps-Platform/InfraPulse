@@ -57,14 +57,6 @@ resource "aws_security_group" "central" {
   vpc_id      = aws_vpc.lab.id
 
   egress {
-    description = "Ubuntu package repositories"
-    protocol    = "tcp"
-    from_port   = 80
-    to_port     = 80
-    cidr_blocks = ["0.0.0.0/0"]
-  }
-
-  egress {
     description = "TLS package downloads and AWS service endpoints"
     protocol    = "tcp"
     from_port   = 443
